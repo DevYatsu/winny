@@ -586,7 +586,7 @@ fn an_open_conversation_resumes_with_the_hotkey_and_a_finished_one_does_not() {
 #[test]
 fn a_silent_reply_without_follow_up_ends_the_session() {
     let mut c = in_state(State::Thinking);
-    session(&mut c, SessionEvent::ModelReply(String::new()));
+    session(&mut c, SessionEvent::ModelReply(String::new().into()));
     assert_eq!(c.state(), State::FollowUp);
     session(&mut c, SessionEvent::NoSpeechTimeout);
     assert_eq!(c.state(), State::Idle);

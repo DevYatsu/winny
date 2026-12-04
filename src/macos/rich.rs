@@ -42,13 +42,20 @@ define_class!(
     }
 );
 
-/// The answer as a view `width` points wide, sized to its content.
-pub fn view(mtm: MainThreadMarker, source: &str, width: f64) -> Retained<NSView> {
+/// The answer as a view `width` points wide, sized to its content. `under`
+/// supplies the buttons that go below the code block with a given index.
+pub fn view(
+    mtm: MainThreadMarker,
+    source: &str,
+    width: f64,
+    under: &mut dyn FnMut(usize) -> Vec<Retained<NSView>>,
+) -> Retained<NSView> {
     let column = Column::alloc(mtm).set_ivars(());
     // SAFETY: NSView's designated initializer.
     let column: Retained<Column> =
         unsafe { msg_send![super(column), initWithFrame: rect(0.0, 0.0, width, 0.0)] };
     let mut y = 0.0;
+    let mut code_blocks = 0;
     for (i, block) in markdown::parse(source).iter().enumerate() {
         if i > 0 {
             y += BLOCK_SPACING;
@@ -66,6 +73,15 @@ pub fn view(mtm: MainThreadMarker, source: &str, width: f64) -> Retained<NSView>
         child.setFrameOrigin(NSPoint::new(0.0, y));
         y += child.frame().size.height;
         column.addSubview(&child);
+        if matches!(block, Block::Code { .. }) {
+            for button in under(code_blocks) {
+                let size = button.frame().size;
+                button.setFrameOrigin(NSPoint::new(width - size.width, y + 4.0));
+                y += size.height + 4.0;
+                column.addSubview(&button);
+            }
+            code_blocks += 1;
+        }
     }
     column.setFrameSize(NSSize::new(width, y));
     Retained::into_super(column)

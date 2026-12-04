@@ -232,3 +232,16 @@ fn ending_beside_another_call_runs_it_and_then_closes() {
         .count();
     assert_eq!(answered, 2);
 }
+
+#[test]
+fn chosen_buttons_arrive_with_the_reply_even_when_chosen_first() {
+    let (tools, _) = setup();
+    let first = calls(
+        SET_BUTTONS,
+        r#"{"buttons":[{"kind":"copy_text","text":"42"}]}"#,
+    );
+    let controller = run(&model(vec![first, says("It is 42.")]), &tools);
+    assert_eq!(controller.state(), State::FollowUp);
+    assert_eq!(controller.message(), "It is 42.");
+    assert_eq!(controller.buttons().map(<[_]>::len), Some(1));
+}

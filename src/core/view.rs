@@ -3,6 +3,7 @@
 //! The main loop builds a [`ViewModel`] and hands it to a [`Renderer`]. A
 //! renderer draws only what the view model describes.
 
+use super::buttons::Choice;
 use super::reveal::reveal;
 use super::session::{SessionController, State, Step, StepId};
 
@@ -32,6 +33,8 @@ pub struct Hud {
 #[derive(Clone, Debug, PartialEq)]
 pub enum UiAction {
     Copy(String),
+    /// Open a web address in the browser.
+    Open(String),
     Close,
     Accept(StepId),
     Reject(StepId),
@@ -39,10 +42,10 @@ pub enum UiAction {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Button {
-    /// A word, never only an icon.
-    pub label: &'static str,
+    /// Words, never only an icon.
+    pub label: String,
     /// Read by screen readers.
-    pub accessibility_label: &'static str,
+    pub accessibility_label: String,
     pub action: UiAction,
 }
 
@@ -66,6 +69,8 @@ pub struct Sheet {
     pub context: Option<String>,
     pub body: String,
     pub format: Format,
+    /// Buttons placed under a code block of the body, by the block's index.
+    pub code_buttons: Vec<(usize, Button)>,
     pub buttons: Vec<Button>,
 }
 
@@ -104,13 +109,20 @@ impl ViewModel {
                 "Listening… reply, or press Esc",
                 controller.message(),
                 Format::Markdown,
+                controller.buttons(),
             )),
             // The answer speaks for itself: a title would only take room.
-            State::Answer => Some(bubble("", controller.message(), Format::Markdown)),
+            State::Answer => Some(bubble(
+                "",
+                controller.message(),
+                Format::Markdown,
+                controller.buttons(),
+            )),
             State::Error => Some(bubble(
                 "Something went wrong",
                 controller.message(),
                 Format::Plain,
+                None,
             )),
             State::AwaitingApproval => controller.current_step().map(|step| card(controller, step)),
             _ => None,
@@ -149,39 +161,66 @@ fn card(controller: &SessionController, step: &Step) -> Sheet {
         context,
         body: reveal(&request.input),
         format: Format::Exact,
+        code_buttons: Vec::new(),
         buttons: vec![
-            Button {
-                label: "Reject",
-                accessibility_label: "Reject this step and all that follow",
-                action: UiAction::Reject(step.id),
-            },
-            Button {
-                label: "Accept",
-                accessibility_label: "Accept and run this step",
-                action: UiAction::Accept(step.id),
-            },
+            button(
+                "Reject",
+                "Reject this step and all that follow",
+                UiAction::Reject(step.id),
+            ),
+            button(
+                "Accept",
+                "Accept and run this step",
+                UiAction::Accept(step.id),
+            ),
         ],
     }
 }
 
-fn bubble(heading: &str, text: &str, format: Format) -> Sheet {
+fn button(label: &str, accessibility_label: &str, action: UiAction) -> Button {
+    Button {
+        label: label.into(),
+        accessibility_label: accessibility_label.into(),
+        action,
+    }
+}
+
+/// A message to read. Close is always last, whatever the model chose.
+fn bubble(heading: &str, text: &str, format: Format, chosen: Option<&[Choice]>) -> Sheet {
+    let default = [Choice::CopyReply];
+    let mut footer = Vec::new();
+    let mut code_buttons = Vec::new();
+    for choice in chosen.unwrap_or(&default) {
+        match choice {
+            Choice::CopyReply => footer.push(button(
+                "Copy",
+                "Copy this text",
+                UiAction::Copy(text.into()),
+            )),
+            Choice::CopyCode { block, code } => code_buttons.push((
+                *block,
+                button("Copy code", "Copy this code", UiAction::Copy(code.clone())),
+            )),
+            Choice::CopyText { label, text } => footer.push(button(
+                format!("Copy {label}").trim(),
+                &format!("Copy {text}"),
+                UiAction::Copy(text.clone()),
+            )),
+            Choice::OpenLink { url, host } => footer.push(button(
+                &format!("Open {host}"),
+                &format!("Open {url}"),
+                UiAction::Open(url.clone()),
+            )),
+        }
+    }
+    footer.push(button("Close", "Close this message", UiAction::Close));
     Sheet {
         heading: heading.into(),
         context: None,
         body: text.into(),
         format,
-        buttons: vec![
-            Button {
-                label: "Copy",
-                accessibility_label: "Copy this text",
-                action: UiAction::Copy(text.into()),
-            },
-            Button {
-                label: "Close",
-                accessibility_label: "Close this message",
-                action: UiAction::Close,
-            },
-        ],
+        code_buttons,
+        buttons: footer,
     }
 }
 
@@ -226,7 +265,7 @@ mod tests {
                 (sheet.heading.as_str(), sheet.body.as_str()),
                 (heading, "text")
             );
-            let labels: Vec<_> = sheet.buttons.iter().map(|b| b.label).collect();
+            let labels: Vec<_> = sheet.buttons.iter().map(|b| b.label.as_str()).collect();
             assert_eq!(labels, ["Copy", "Close"]);
         }
     }
@@ -255,7 +294,7 @@ mod tests {
         let sheet = ViewModel::of(&c).sheet.unwrap();
         assert_eq!(sheet.body, "ls⟨U+200B⟩↵\nrm x");
         assert_eq!(sheet.format, Format::Exact);
-        let labels: Vec<_> = sheet.buttons.iter().map(|b| b.label).collect();
+        let labels: Vec<_> = sheet.buttons.iter().map(|b| b.label.as_str()).collect();
         assert_eq!(labels, ["Reject", "Accept"]);
     }
 }

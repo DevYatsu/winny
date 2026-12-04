@@ -34,9 +34,10 @@ fn main() {
                 } else {
                     Format::Markdown
                 },
+                code_buttons: Vec::new(),
                 buttons: vec![Button {
-                    label: if card { "Accept" } else { "Close" },
-                    accessibility_label: "measurement",
+                    label: if card { "Accept" } else { "Close" }.into(),
+                    accessibility_label: "measurement".into(),
                     action: if card {
                         UiAction::Accept(StepId(1))
                     } else {

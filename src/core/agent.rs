@@ -2,9 +2,10 @@
 
 use serde_json::json;
 
+use super::buttons::{self, SET_BUTTONS};
 use super::llm::{LlmClient, Message, Request, ToolSpec};
 use super::registry::Registry;
-use super::session::{SessionEvent, StepResult};
+use super::session::{Reply, SessionEvent, StepResult};
 use super::tool::Status;
 
 /// Upper bound on model requests in one session.
@@ -43,6 +44,9 @@ pub struct Conversation {
     /// Model requests since the user last spoke.
     turns: u32,
     ended: bool,
+    /// The arguments of the model's latest choice of buttons, kept until the
+    /// reply they belong to arrives.
+    buttons: Option<String>,
 }
 
 impl Conversation {
@@ -51,6 +55,7 @@ impl Conversation {
             messages: vec![Message::User(transcript)],
             turns: 0,
             ended: false,
+            buttons: None,
         }
     }
 
@@ -75,56 +80,81 @@ impl Conversation {
 
     /// Asks the model for its next turn.
     pub async fn next(&mut self, client: &dyn LlmClient, tools: &Registry) -> SessionEvent {
+        loop {
+            if let Some(event) = self.turn(client, tools).await {
+                return event;
+            }
+        }
+    }
+
+    /// One model request. `None` means the model only arranged its reply and
+    /// has yet to write it.
+    async fn turn(&mut self, client: &dyn LlmClient, tools: &Registry) -> Option<SessionEvent> {
         if self.turns == MAX_TURNS {
-            return SessionEvent::Failed(format!(
+            return Some(SessionEvent::Failed(format!(
                 "Stopped after {MAX_TURNS} model turns. Try a simpler request."
-            ));
+            )));
         }
         self.turns += 1;
         let mut specs = tools.specs();
         specs.push(end_conversation());
+        specs.push(buttons::spec());
         let request = Request {
             system: SYSTEM_PROMPT,
             messages: &self.messages,
             tools: &specs,
         };
-        match client.complete(request).await {
-            Ok(turn) => {
-                let text = turn
-                    .text
-                    .as_deref()
-                    .map(str::trim)
-                    .unwrap_or_default()
-                    .to_owned();
-                let (ending, others): (Vec<_>, Vec<_>) = turn
-                    .calls
-                    .iter()
-                    .cloned()
-                    .partition(|call| call.name == END_CONVERSATION);
-                self.messages.push(Message::Assistant(turn));
-                // Every call needs a result before the next request.
-                for call in &ending {
-                    self.ended = true;
-                    self.messages.push(Message::ToolResult {
-                        call_id: call.id.clone(),
-                        content: r#"{"status":"ok"}"#.into(),
-                        is_error: false,
-                    });
-                }
-                if !others.is_empty() {
-                    SessionEvent::ModelToolRequests(
-                        others.iter().map(|c| tools.prepare(c)).collect(),
-                    )
-                } else if !self.ended {
-                    SessionEvent::ModelReply(text)
-                } else if text.is_empty() {
-                    SessionEvent::ModelDone
-                } else {
-                    SessionEvent::ModelAnswer(text)
-                }
+        let turn = match client.complete(request).await {
+            Ok(turn) => turn,
+            Err(error) => return Some(SessionEvent::Failed(error.0)),
+        };
+        let text = turn
+            .text
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or_default()
+            .to_owned();
+        // Calls about the reply itself are answered here, without a round trip.
+        let (own, others): (Vec<_>, Vec<_>) = turn
+            .calls
+            .iter()
+            .cloned()
+            .partition(|call| call.name == END_CONVERSATION || call.name == SET_BUTTONS);
+        self.messages.push(Message::Assistant(turn));
+        // Every call needs a result before the next request.
+        for call in &own {
+            if call.name == END_CONVERSATION {
+                self.ended = true;
+            } else {
+                self.buttons = Some(call.arguments.clone());
             }
-            Err(error) => SessionEvent::Failed(error.0),
+            self.messages.push(Message::ToolResult {
+                call_id: call.id.clone(),
+                content: r#"{"status":"ok"}"#.into(),
+                is_error: false,
+            });
         }
+        if !others.is_empty() {
+            return Some(SessionEvent::ModelToolRequests(
+                others.iter().map(|c| tools.prepare(c)).collect(),
+            ));
+        }
+        let arranged_only = text.is_empty() && !self.ended;
+        if arranged_only && own.iter().any(|call| call.name == SET_BUTTONS) {
+            return None;
+        }
+        let buttons = self
+            .buttons
+            .take()
+            .and_then(|arguments| buttons::choose(&arguments, &text));
+        let reply = Reply { text, buttons };
+        Some(if !self.ended {
+            SessionEvent::ModelReply(reply)
+        } else if reply.text.is_empty() {
+            SessionEvent::ModelDone
+        } else {
+            SessionEvent::ModelAnswer(reply)
+        })
     }
 }
 

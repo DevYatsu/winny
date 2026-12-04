@@ -150,6 +150,12 @@ fn on_ui_action(action: UiAction) {
                 log!("could not copy: {e}");
             }
         }
+        // The view model only offers addresses the reply shows.
+        UiAction::Open(url) => {
+            if let Err(e) = open::that_detached(&url) {
+                log!("could not open the link: {e}");
+            }
+        }
         UiAction::Close => post(Input::User(UserEvent::Close)),
         UiAction::Reject(step) => post(Input::User(UserEvent::Reject(step))),
         UiAction::Accept(step) => on_main(move |app| {

@@ -119,6 +119,13 @@ Unit tests cover the spoken request, the file edit and saving. Nobody has seen t
 - [ ] Save, Cancel, Esc and an invalid value behave as expected.
 - [ ] "Open Spotify settings" does not open winny's window.
 
+## Buttons chosen by the model
+
+Unit tests cover which buttons are accepted. Nobody has seen them in the running app.
+
+- [ ] An answer with a command gets "Copy code" under the block, and it copies only that code.
+- [ ] "Copy …" and "Open …" buttons appear when useful, and Close is always there.
+
 ## Continuous conversation
 
 Unit tests cover the turns, ending the conversation and the trust rule across turns. Not tried by voice.

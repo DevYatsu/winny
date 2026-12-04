@@ -32,6 +32,8 @@ winny runs in the background. It has no Dock icon, no Cmd+Tab entry and no menu 
 | Open settings | Say "settings", "paramètres", "Einstellungen", "ajustes", and so on |
 | Quit | Run `pkill -x winny` in a terminal |
 
+Each answer has the buttons that suit it, chosen by the model: copy the answer, copy one code block, copy a value, or open a link. A button only copies or opens what the answer shows. Close is always there.
+
 A conversation continues until winny judges it finished, for example when you say goodbye or after a simple action. The microphone is open only while winny shows that it is listening. Whatever it hears then is sent to the model.
 
 You can ask a question, open a website, work with your clipboard or selected text, control Spotify, or have winny propose shell commands. Every command waits for your approval and shows its exact text first. Selected text needs Accessibility access. Spotify needs Automation access.

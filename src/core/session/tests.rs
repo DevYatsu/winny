@@ -256,7 +256,7 @@ fn reject_row() {
         let id = c.current_step().map_or(StepId(1), |s| s.id);
         user(&mut c, UserEvent::Reject(id));
         let to = if from == State::AwaitingApproval {
-            State::Answer
+            State::Idle
         } else {
             from
         };
@@ -345,7 +345,7 @@ fn a_step_after_an_unapproved_one_still_waits() {
 }
 
 #[test]
-fn rejection_reports_what_ran_and_what_was_skipped() {
+fn rejection_hides_everything_and_runs_nothing_more() {
     let mut c = in_state(State::Thinking);
     session(
         &mut c,
@@ -358,10 +358,8 @@ fn rejection_reports_what_ran_and_what_was_skipped() {
     session(&mut c, SessionEvent::ToolFinished(result("a")));
     let id = step_id(&c);
     let fx = user(&mut c, UserEvent::Reject(id));
-    assert_eq!(
-        c.message(),
-        "Rejected.\nRan:\n• a: {}\nSkipped:\n• b: {}\n• c: {}"
-    );
+    assert_eq!(c.state(), State::Idle);
+    assert!(fx.contains(&Effect::UnregisterEscape));
     assert!(!fx.iter().any(|e| matches!(e, Effect::ExecuteTool(..))));
     assert!(c.current_step().is_none());
 }

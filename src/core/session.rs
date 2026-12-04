@@ -9,7 +9,6 @@ use std::collections::VecDeque;
 
 use super::chime::Chime;
 use super::presentation::{self, Presentation};
-use super::reveal::reveal;
 use super::settings::is_settings_request;
 use super::tool::{Risk, ToolResult};
 
@@ -164,8 +163,6 @@ struct Session {
     pending: VecDeque<Step>,
     current: Option<Step>,
     results: Vec<StepResult>,
-    /// Descriptions of the steps that ran, for the report after a rejection.
-    ran: Vec<String>,
     /// The latest finished step, kept across model turns so its output can be
     /// read before the next approval.
     last_output: Option<(Step, ToolResult)>,
@@ -538,28 +535,17 @@ impl SessionController {
             return;
         }
         self.session.holds_untrusted_text |= step.request.reads_untrusted;
-        self.session.ran.push(describe(step));
         self.session.last_output = Some((step.clone(), result.result.clone()));
         self.session.results.push(result);
         self.advance(fx);
     }
 
+    /// Rejecting drops the step and all that follow, and winny gets out of
+    /// the way: there is nothing more to read.
     fn reject(&mut self, fx: &mut Vec<Effect>) {
-        let skipped: Vec<String> = self
-            .session
-            .current
-            .take()
-            .into_iter()
-            .chain(self.session.pending.drain(..))
-            .map(|step| describe(&step))
-            .collect();
-        let report = format!(
-            "Rejected.\nRan:{}\nSkipped:{}",
-            list(&self.session.ran),
-            list(&skipped)
-        );
-        // The skipped calls have no results, so the model cannot be asked again.
-        self.finish(State::Answer, report, fx);
+        self.session.current = None;
+        self.session.pending.clear();
+        self.end(fx);
     }
 
     /// Waits for the model, with nothing of its next reply written yet.
@@ -570,23 +556,6 @@ impl SessionController {
 
     fn is_current(&self, id: StepId) -> bool {
         self.session.current.as_ref().is_some_and(|s| s.id == id)
-    }
-}
-
-/// A step as a report line, with its exact input.
-fn describe(step: &Step) -> String {
-    if step.request.input.is_empty() {
-        step.request.title.clone()
-    } else {
-        format!("{}: {}", step.request.title, reveal(&step.request.input))
-    }
-}
-
-fn list(items: &[String]) -> String {
-    if items.is_empty() {
-        " nothing".to_owned()
-    } else {
-        items.iter().map(|item| format!("\n• {item}")).collect()
     }
 }
 

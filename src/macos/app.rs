@@ -33,6 +33,8 @@ const DONE_SECONDS: f64 = 1.4;
 const ERROR_SECONDS: f64 = 12.0;
 /// How long a card must be on screen before Accept counts.
 const READING_TIME: Duration = Duration::from_millis(600);
+/// Longer for Return, which the user may be pressing in another app.
+const KEY_READING_TIME: Duration = Duration::from_millis(1500);
 
 pub(super) struct App {
     controller: SessionController,
@@ -100,7 +102,25 @@ impl App {
         if waiting != self.card.map(|(id, _)| id) {
             self.card = waiting.map(|id| (id, Instant::now()));
         }
+        self.hotkeys.claim_return(waiting.is_some());
         self.renderer.render(&ViewModel::of(&self.controller));
+    }
+
+    /// Accepts the card on screen, once it has been there long enough to be
+    /// read: the second press of a double press, or a click meant for the
+    /// card before, lands on the next card.
+    pub(super) fn accept_card(&mut self, by_keyboard: bool) {
+        // Return may be typed for another app just as a card appears.
+        let wait = if by_keyboard {
+            KEY_READING_TIME
+        } else {
+            READING_TIME
+        };
+        if let Some((id, since)) = self.card
+            && since.elapsed() >= wait
+        {
+            self.handle(Input::User(UserEvent::Accept(id)));
+        }
     }
 
     fn start_listening(&mut self, session: SessionId) {
@@ -176,13 +196,8 @@ fn on_ui_action(action: UiAction) {
         }
         UiAction::Reject(step) => post(Input::User(UserEvent::Reject(step))),
         UiAction::Accept(step) => on_main(move |app| {
-            // The second click of a double click lands on the next card,
-            // before anyone could have read it.
-            let read = app
-                .card
-                .is_some_and(|(id, since)| id == step && since.elapsed() >= READING_TIME);
-            if read {
-                app.handle(Input::User(UserEvent::Accept(step)));
+            if app.card.is_some_and(|(id, _)| id == step) {
+                app.accept_card(false);
             }
         }),
     }

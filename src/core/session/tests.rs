@@ -476,3 +476,19 @@ fn a_changed_step_needs_a_new_approval() {
     assert_ne!(step_id(&c2), old);
     assert!(user(&mut c2, UserEvent::Accept(old)).is_empty());
 }
+
+#[test]
+fn cancelling_a_plan_starts_no_further_tool_call() {
+    for approval in [false, true] {
+        let mut c = in_state(State::Thinking);
+        session(
+            &mut c,
+            SessionEvent::ModelToolRequests(vec![request("a", approval), request("b", false)]),
+        );
+        let id = c.session_id().unwrap();
+        user(&mut c, UserEvent::Escape);
+        let late = SessionEvent::ToolFinished(result("a"));
+        assert!(c.handle(Input::Session(id, late)).is_empty());
+        assert_eq!(c.state(), State::Idle);
+    }
+}

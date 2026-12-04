@@ -112,3 +112,46 @@ fn the_request_carries_history_and_tools() {
     assert_eq!(body["messages"][3]["tool_call_id"], "1");
     assert_eq!(body["tools"][0]["function"]["name"], "open_url");
 }
+
+#[test]
+fn dropping_the_request_closes_the_connection() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let mut buffer = [0; 16384];
+        // Reads the request, then returns zero once the client hangs up.
+        loop {
+            match socket.read(&mut buffer) {
+                Ok(0) => return true,
+                Ok(_) => {}
+                Err(_) => return false,
+            }
+        }
+    });
+    let config = Config::parse(&format!("endpoint='{url}'")).unwrap();
+    let client = OpenAiClient::new(config, Duration::from_secs(30)).unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let request = client.complete(Request {
+            system: "s",
+            messages: &[],
+            tools: &[],
+        });
+        // This is what aborting the task does.
+        assert!(
+            tokio::time::timeout(Duration::from_millis(300), request)
+                .await
+                .is_err()
+        );
+        drop(client);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    });
+    assert!(server.join().unwrap(), "the connection stayed open");
+}

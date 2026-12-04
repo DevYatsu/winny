@@ -75,3 +75,21 @@ Unit tests cover the approval and trust rules, hidden characters, output caps an
 - [ ] Esc stops a running command, such as `sleep 30`.
 
 Accept is ignored for 600 ms after a card appears, so a double click cannot approve the next step.
+
+## #4 HUD and Option+A (running app)
+
+- [ ] Option+A shows the HUD from any app without moving focus or clearing the selection.
+- [ ] Esc hides it. While winny is idle, Esc works normally in other apps.
+
+## #12 Esc cancels (running app)
+
+Unit tests cover cancellation of the session, the HTTP request, queued tool calls and shell commands.
+
+- [ ] Esc works in Listening, Thinking, Executing, on a card and on a bubble.
+- [ ] Esc behaves normally in other apps while winny is idle.
+
+## #15 Anthropic provider (end to end)
+
+Unit tests cover the mapping. No real request has been made.
+
+- [ ] With `provider = "anthropic"` and a real key, a question and a tool request work.

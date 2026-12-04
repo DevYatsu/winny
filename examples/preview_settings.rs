@@ -9,7 +9,7 @@ fn main() {
         NSBitmapImageFileType, NSBox, NSBoxType, NSColor, NSTitlePosition, NSWindowOrderingMode,
     };
     use objc2_foundation::NSDictionary;
-    use winny::macos::settings_window::{self, Purpose};
+    use winny::ui::settings_window::{self, Purpose};
 
     let args: Vec<String> = std::env::args().collect();
     let purpose = match args.get(1).map(String::as_str) {

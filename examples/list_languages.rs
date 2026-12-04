@@ -16,7 +16,7 @@ fn on_device(tag: &str) -> &'static str {
 }
 
 fn main() {
-    for language in winny::macos::listener::on_device_languages() {
+    for language in winny::listen::listener::on_device_languages() {
         let state = if language.ready {
             "ready"
         } else {

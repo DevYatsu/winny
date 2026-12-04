@@ -14,9 +14,9 @@ fn main() {
     use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
     use objc2_foundation::NSTimer;
     use std::cell::RefCell;
-    use winny::core::session::StepId;
-    use winny::core::view::{Button, Format, Hud, Icon, Renderer, Sheet, UiAction, ViewModel};
-    use winny::macos::render::MacRenderer;
+    use winny::session::StepId;
+    use winny::ui::render::MacRenderer;
+    use winny::ui::view::{Button, Format, Hud, Icon, Renderer, Sheet, UiAction, ViewModel};
 
     fn view(icon: Icon, accept: Option<bool>) -> ViewModel {
         ViewModel {
@@ -48,7 +48,7 @@ fn main() {
                 }],
                 turn: None,
                 turn_label: None,
-                accept_state: winny::core::view::AcceptState::KeyReady,
+                accept_state: winny::ui::view::AcceptState::KeyReady,
                 design: Default::default(),
                 lead: None,
             }),

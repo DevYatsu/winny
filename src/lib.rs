@@ -1,10 +1,18 @@
 //! winny: a voice assistant daemon.
 //!
-//! `core` holds the OS-independent logic. Platform adapters live beside it
-//! and depend inward on `core`, never the other way round.
+//! Modules follow the runtime flow of the app:
+//! `config` -> `session` -> `listen` -> `llm` -> `tools` -> `ui`.
+//! Platform-specific adapters live beside the pure logic they implement and
+//! are gated with `#[cfg(target_os = "macos")]`.
 
-pub mod adapters;
-pub mod core;
+pub mod config;
+pub mod listen;
+pub mod llm;
+pub mod session;
+pub mod tools;
+pub mod ui;
 
 #[cfg(target_os = "macos")]
-pub mod macos;
+pub mod app;
+#[cfg(target_os = "macos")]
+pub mod log;

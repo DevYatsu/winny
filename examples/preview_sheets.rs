@@ -10,11 +10,9 @@ fn main() {
     use objc2::{MainThreadMarker, MainThreadOnly};
     use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
     use objc2_foundation::NSTimer;
-    use winny::core::presentation::{Design, Tone, Width};
-    use winny::core::view::{
-        Button, Format, Hud, Icon, Renderer, Sheet, Turn, UiAction, ViewModel,
-    };
-    use winny::macos::render::MacRenderer;
+    use winny::ui::presentation::{Design, Tone, Width};
+    use winny::ui::render::MacRenderer;
+    use winny::ui::view::{Button, Format, Hud, Icon, Renderer, Sheet, Turn, UiAction, ViewModel};
 
     let args: Vec<String> = std::env::args().collect();
     let which = args.get(1).map_or("standard", String::as_str);
@@ -118,7 +116,7 @@ fn main() {
             buttons: Vec::new(),
             turn,
             turn_label: None,
-            accept_state: winny::core::view::AcceptState::KeyReady,
+            accept_state: winny::ui::view::AcceptState::KeyReady,
             design,
             lead: lead.map(String::from),
         }),
@@ -130,8 +128,7 @@ fn main() {
     if let Some(path) = args.get(3) {
         use objc2_app_kit::{NSBitmapImageFileType, NSBox, NSBoxType, NSColor, NSTitlePosition};
         use objc2_foundation::{NSDictionary, NSSize};
-        let (bubble, _buttons) =
-            winny::macos::sheet::view(mtm, model.sheet.as_ref().unwrap(), |_| {});
+        let (bubble, _buttons) = winny::ui::sheet::view(mtm, model.sheet.as_ref().unwrap(), |_| {});
         let size = bubble.frame().size;
         let backdrop = NSBox::initWithFrame(
             NSBox::alloc(mtm),

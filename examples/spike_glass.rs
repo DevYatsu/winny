@@ -12,8 +12,8 @@ fn main() {
     use objc2::MainThreadMarker;
     use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
     use objc2_foundation::NSTimer;
-    use winny::core::view::{Hud, Icon, Renderer, ViewModel};
-    use winny::macos::render::MacRenderer;
+    use winny::ui::render::MacRenderer;
+    use winny::ui::view::{Hud, Icon, Renderer, ViewModel};
 
     let mtm = MainThreadMarker::new().expect("main thread");
     let app = NSApplication::sharedApplication(mtm);

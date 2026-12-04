@@ -10,9 +10,9 @@ fn main() {
     use objc2::MainThreadMarker;
     use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
     use objc2_foundation::NSTimer;
-    use winny::adapters::window_store::WindowStore;
-    use winny::core::windows::{WindowChrome, WindowInfo};
-    use winny::macos::custom_window;
+    use winny::tools::windows::store::WindowStore;
+    use winny::tools::windows::webview as custom_window;
+    use winny::tools::windows::{WindowChrome, WindowInfo};
 
     const PAGE: &str = r#"<!doctype html><title>check</title><p id=p>hi</p><script>
     const report = { seen: window.winny.data, fetch: "pending", image: "pending" };

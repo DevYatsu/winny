@@ -1,6 +1,7 @@
 #[cfg(target_os = "macos")]
 fn main() {
-    use winny::macos::{app, keychain};
+    use winny::app;
+    use winny::config::keychain;
 
     match std::env::args().nth(1).as_deref() {
         Some("set-key") => match keychain::set_key() {

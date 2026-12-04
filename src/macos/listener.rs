@@ -2,6 +2,7 @@
 //! `SFSpeechRecognizer`.
 
 use std::ptr::NonNull;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use block2::RcBlock;
@@ -197,14 +198,16 @@ impl Capture {
             request.setShouldReportPartialResults(true);
 
             // Audio captured while the wake chime sounds is dropped, so that
-            // it never reaches the transcript.
-            let open_at = Instant::now() + chime::duration(Chime::Wake) + CHIME_TAIL;
+            // it never reaches the transcript. The time is set once the chime
+            // plays: starting the engine can take longer than the chime lasts.
+            let open_at = Arc::new(OnceLock::<Instant>::new());
+            let gate = open_at.clone();
 
             // Runs on the audio thread. Appending there is the documented use.
             let sink = request.clone();
             let tap = RcBlock::new(
                 move |buffer: NonNull<AVAudioPCMBuffer>, _: NonNull<AVAudioTime>| {
-                    if Instant::now() < open_at {
+                    if gate.get().is_none_or(|at| Instant::now() < *at) {
                         return;
                     }
                     let buffer = buffer.as_ref();
@@ -245,6 +248,7 @@ impl Capture {
 
             // The chime marks the moment the microphone is really open.
             sound::play(Chime::Wake);
+            let _ = open_at.set(Instant::now() + chime::duration(Chime::Wake) + CHIME_TAIL);
 
             let tick = RcBlock::new(move |_| {
                 app::on_main(move |app| app.listener.tick(session));

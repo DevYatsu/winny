@@ -254,6 +254,8 @@ pub fn run() {
             card: None,
         });
     });
+    // Queued, so the windows open once the run loop is running.
+    on_main(|_| super::custom_window::restore());
     if needs_setup {
         // Queued, so the window opens once the run loop is running.
         on_main(|_| settings_window::open(Purpose::Welcome));

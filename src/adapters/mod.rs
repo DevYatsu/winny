@@ -6,6 +6,7 @@ mod http;
 pub mod openai;
 pub mod responses;
 pub mod tools;
+pub mod window_store;
 
 use std::sync::Arc;
 

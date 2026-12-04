@@ -18,3 +18,4 @@ pub mod session;
 pub mod settings;
 pub mod tool;
 pub mod view;
+pub mod windows;

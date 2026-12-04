@@ -95,7 +95,8 @@ impl Tool for RunCommand {
     fn description(&self) -> &'static str {
         "Run one zsh command from the user's home directory. The user approves each command. \
          Each call is a new shell, so `cd` does not carry over. For a multi-step task, call \
-         this once per step."
+         this once per step. Not for building apps, tools or windows the user asks for: \
+         those are web apps made with write_window."
     }
 
     fn parameters_schema(&self) -> Value {

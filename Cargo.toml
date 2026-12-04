@@ -26,6 +26,7 @@ objc2-avf-audio = "0.3.2"
 objc2-foundation = "0.3.2"
 objc2-quartz-core = "0.3.2"
 objc2-speech = "0.3.2"
+objc2-web-kit = "0.3.2"
 rpassword = "7.5.5"
 security-framework = "3.7.0"
 

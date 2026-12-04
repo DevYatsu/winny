@@ -5,6 +5,7 @@ mod audio;
 pub mod brain;
 pub mod button;
 mod computer;
+pub mod custom_window;
 mod desktop;
 pub mod glass;
 pub mod glyph;

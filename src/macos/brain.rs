@@ -14,6 +14,9 @@ use tokio::task::AbortHandle;
 
 use super::app;
 use super::computer::{MediaControl, OpenApp, OpenPath, QuitApp, SystemAction, Volume};
+use super::custom_window::{
+    DeleteWindow, EditWindow, ListWindows, ReadWindow, ShowWindow, WriteWindow,
+};
 use super::desktop::MacDesktop;
 use super::keychain::Keychain;
 use super::settings_window::OpenSettings;
@@ -76,7 +79,13 @@ impl Brain {
                             .with(QuitApp)
                             .with(MediaControl)
                             .with(Volume)
-                            .with(SystemAction),
+                            .with(SystemAction)
+                            .with(ListWindows)
+                            .with(ReadWindow)
+                            .with(WriteWindow)
+                            .with(EditWindow)
+                            .with(ShowWindow)
+                            .with(DeleteWindow),
                     ),
                 });
                 self.advance(session, Vec::new());

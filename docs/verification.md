@@ -9,3 +9,12 @@ Checks that need a human on a real Mac. Close each issue once its boxes pass. Bu
 - [ ] Esc turns the macOS microphone indicator off.
 - [ ] A denied permission shows an error and returns to Idle.
 - [ ] Reduce Motion shows the calmer indicator.
+
+## #6 On-device transcription
+
+- [ ] With networking disabled, a spoken sentence appears as `transcript:` in the log.
+- [ ] A locale without on-device recognition shows an error.
+- [ ] The request is sent about 750 ms after you stop speaking.
+- [ ] Saying nothing returns to Idle after 6 s.
+- [ ] A denied speech permission shows an error and returns to Idle.
+- [ ] Option+A while speaking sends immediately.

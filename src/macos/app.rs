@@ -68,11 +68,13 @@ impl App {
             Effect::StartDisplayTimer(session, state) => start_display_timer(session, state),
             Effect::StartListening(session) => self.listener.start(session),
             Effect::StopListening => self.listener.stop(),
+            // Until the LLM adapter exists, the transcript is only logged.
+            Effect::AskModel(session, transcript) => {
+                log!("transcript: {transcript}");
+                post(Input::Session(session, SessionEvent::ModelDone));
+            }
             // These adapters arrive with later slices.
-            Effect::AskModel(..)
-            | Effect::ExecuteTool(..)
-            | Effect::ContinueModel(..)
-            | Effect::Cancel(_) => {}
+            Effect::ExecuteTool(..) | Effect::ContinueModel(..) | Effect::Cancel(_) => {}
         }
     }
 }

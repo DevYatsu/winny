@@ -1,108 +1,251 @@
-//! Microphone capture with `AVAudioEngine`.
+//! Microphone capture with `AVAudioEngine` and on-device transcription with
+//! `SFSpeechRecognizer`.
 
 use std::ptr::NonNull;
+use std::time::Instant;
 
 use block2::RcBlock;
+use objc2::AnyThread;
 use objc2::rc::Retained;
 use objc2::runtime::Bool;
 use objc2_avf_audio::{AVAudioApplication, AVAudioEngine, AVAudioPCMBuffer, AVAudioTime};
+use objc2_foundation::{NSError, NSLocale, NSString, NSTimer};
+use objc2_speech::{
+    SFSpeechAudioBufferRecognitionRequest, SFSpeechRecognitionResult, SFSpeechRecognitionTask,
+    SFSpeechRecognizer, SFSpeechRecognizerAuthorizationStatus,
+};
 
 use super::app;
+use super::log::log;
+use crate::core::endpoint::{Endpointer, Verdict};
 use crate::core::level;
 use crate::core::session::{Input, SessionEvent, SessionId};
 
 const BUFFER_FRAMES: u32 = 2048;
+/// How often endpointing is evaluated. The timer runs only while listening.
+const TICK_SECONDS: f64 = 0.1;
 
 const MIC_DENIED: &str = "Microphone access is off. Allow winny in System Settings, \
      Privacy & Security, Microphone.";
+const SPEECH_DENIED: &str = "Speech recognition is off. Allow winny in System Settings, \
+     Privacy & Security, Speech Recognition.";
+
+/// Everything that exists only while audio is flowing.
+struct Capture {
+    engine: Retained<AVAudioEngine>,
+    request: Retained<SFSpeechAudioBufferRecognitionRequest>,
+    task: Retained<SFSpeechRecognitionTask>,
+    timer: Retained<NSTimer>,
+    endpointer: Endpointer,
+}
 
 #[derive(Default)]
 pub struct Listener {
-    /// The session that wants audio. Permission answers for others are dropped.
+    /// The session that wants audio. Late callbacks for others are dropped.
     wanted: Option<SessionId>,
-    engine: Option<Retained<AVAudioEngine>>,
+    capture: Option<Capture>,
+    /// BCP 47 language tag. `None` follows the system language.
+    pub language: Option<String>,
 }
 
 impl Listener {
-    /// Asks for microphone permission, then starts capturing.
+    /// Asks for both permissions, then starts capturing.
     pub fn start(&mut self, session: SessionId) {
         self.stop();
         self.wanted = Some(session);
         let answer = RcBlock::new(move |granted: Bool| {
-            let granted = granted.as_bool();
-            app::on_main(move |app| {
-                if granted {
-                    app.listener.capture(session);
-                } else {
-                    fail(session, MIC_DENIED.into());
-                }
-            });
+            if granted.as_bool() {
+                request_speech(session);
+            } else {
+                fail(session, MIC_DENIED.into());
+            }
         });
         // SAFETY: the block is `'static` and only captures `Copy` data.
         unsafe { AVAudioApplication::requestRecordPermissionWithCompletionHandler(&answer) };
     }
 
-    fn capture(&mut self, session: SessionId) {
+    fn begin(&mut self, session: SessionId) {
         if self.wanted != Some(session) {
             return;
         }
-        match start_engine(session) {
-            Ok(engine) => self.engine = Some(engine),
+        match Capture::start(session, self.language.as_deref()) {
+            Ok(capture) => self.capture = Some(capture),
             Err(message) => fail(session, message),
+        }
+    }
+
+    fn heard(&mut self, session: SessionId, transcript: String) {
+        if self.wanted != Some(session) {
+            return;
+        }
+        if let Some(capture) = &mut self.capture {
+            capture.endpointer.heard(Instant::now(), &transcript);
+            if !transcript.trim().is_empty() {
+                app::post(Input::Session(
+                    session,
+                    SessionEvent::Transcript(transcript),
+                ));
+            }
+        }
+    }
+
+    fn tick(&mut self, session: SessionId) {
+        if self.wanted != Some(session) {
+            return;
+        }
+        let Some(capture) = &mut self.capture else {
+            return;
+        };
+        let event = match capture.endpointer.tick(Instant::now()) {
+            Some(Verdict::Commit) => SessionEvent::SilenceAfterSpeech,
+            Some(Verdict::NoSpeech) => SessionEvent::NoSpeechTimeout,
+            None => return,
+        };
+        app::post(Input::Session(session, event));
+    }
+
+    fn recognizer_failed(&mut self, session: SessionId, message: String) {
+        // Cancelling a task also reports an error; `wanted` filters that out.
+        if self.wanted == Some(session) {
+            log!("recognizer error: {message}");
+            fail(
+                session,
+                format!("Speech recognition failed: {message}. Try again."),
+            );
         }
     }
 
     /// Stops the engine, which turns the microphone indicator off.
     pub fn stop(&mut self) {
         self.wanted = None;
-        if let Some(engine) = self.engine.take() {
+        if let Some(capture) = self.capture.take() {
+            capture.timer.invalidate();
             // SAFETY: bus 0 is the bus the tap was installed on.
             unsafe {
-                engine.inputNode().removeTapOnBus(0);
-                engine.stop();
+                capture.engine.inputNode().removeTapOnBus(0);
+                capture.engine.stop();
+                capture.request.endAudio();
+                capture.task.cancel();
             }
         }
     }
+}
+
+fn request_speech(session: SessionId) {
+    let answer = RcBlock::new(move |status: SFSpeechRecognizerAuthorizationStatus| {
+        if status == SFSpeechRecognizerAuthorizationStatus::Authorized {
+            app::on_main(move |app| app.listener.begin(session));
+        } else {
+            fail(session, SPEECH_DENIED.into());
+        }
+    });
+    // SAFETY: the block is `'static` and only captures `Copy` data.
+    unsafe { SFSpeechRecognizer::requestAuthorization(&answer) };
 }
 
 fn fail(session: SessionId, message: String) {
     app::post(Input::Session(session, SessionEvent::Failed(message)));
 }
 
-fn start_engine(session: SessionId) -> Result<Retained<AVAudioEngine>, String> {
-    // SAFETY: a fresh engine, used only from the main thread.
+/// A recognizer that is guaranteed to work without sending audio anywhere.
+fn on_device_recognizer(language: Option<&str>) -> Result<Retained<SFSpeechRecognizer>, String> {
+    let tag = match language {
+        Some(tag) => NSString::from_str(tag),
+        None => NSLocale::preferredLanguages()
+            .firstObject()
+            .ok_or("No system language is set.")?,
+    };
+    let locale = NSLocale::localeWithLocaleIdentifier(&tag);
+    // SAFETY: plain initializer and property reads.
     unsafe {
-        let engine = AVAudioEngine::new();
-        let input = engine.inputNode();
-        let format = input.outputFormatForBus(0);
-        // Installing a tap with an empty format raises an Objective-C exception.
-        if format.sampleRate() == 0.0 || format.channelCount() == 0 {
-            return Err("No microphone found. Connect one and try again.".into());
-        }
-
-        // Runs on the audio thread: it only measures and posts.
-        let tap = RcBlock::new(
-            move |buffer: NonNull<AVAudioPCMBuffer>, _: NonNull<AVAudioTime>| {
-                let arcs = level::arcs(level::rms(first_channel(buffer.as_ref())));
-                app::post(Input::Session(session, SessionEvent::AudioLevel(arcs)));
-            },
-        );
-        input.installTapOnBus_bufferSize_format_block(
-            0,
-            BUFFER_FRAMES,
-            Some(&format),
-            RcBlock::as_ptr(&tap),
-        );
-
-        engine.prepare();
-        if let Err(error) = engine.startAndReturnError() {
-            input.removeTapOnBus(0);
+        let recognizer = SFSpeechRecognizer::initWithLocale(SFSpeechRecognizer::alloc(), &locale)
+            .ok_or_else(|| {
+            format!("Speech recognition does not support {tag}. Set another language.")
+        })?;
+        if !recognizer.supportsOnDeviceRecognition() {
             return Err(format!(
-                "The microphone did not start: {}. Check the input device in System Settings.",
-                error.localizedDescription()
+                "{tag} cannot be recognized on this Mac. Set another language, or add it \
+                 under System Settings, Keyboard, Dictation."
             ));
         }
-        Ok(engine)
+        if !recognizer.isAvailable() {
+            return Err("Speech recognition is unavailable. Try again in a moment.".into());
+        }
+        Ok(recognizer)
+    }
+}
+
+impl Capture {
+    fn start(session: SessionId, language: Option<&str>) -> Result<Self, String> {
+        let recognizer = on_device_recognizer(language)?;
+        // SAFETY: fresh objects, configured on the main thread before use.
+        unsafe {
+            let engine = AVAudioEngine::new();
+            let input = engine.inputNode();
+            let format = input.outputFormatForBus(0);
+            // Installing a tap with an empty format raises an Objective-C exception.
+            if format.sampleRate() == 0.0 || format.channelCount() == 0 {
+                return Err("No microphone found. Connect one and try again.".into());
+            }
+
+            let request = SFSpeechAudioBufferRecognitionRequest::new();
+            request.setRequiresOnDeviceRecognition(true);
+            request.setShouldReportPartialResults(true);
+
+            // Runs on the audio thread. Appending there is the documented use.
+            let sink = request.clone();
+            let tap = RcBlock::new(
+                move |buffer: NonNull<AVAudioPCMBuffer>, _: NonNull<AVAudioTime>| {
+                    let buffer = buffer.as_ref();
+                    sink.appendAudioPCMBuffer(buffer);
+                    let arcs = level::arcs(level::rms(first_channel(buffer)));
+                    app::post(Input::Session(session, SessionEvent::AudioLevel(arcs)));
+                },
+            );
+            input.installTapOnBus_bufferSize_format_block(
+                0,
+                BUFFER_FRAMES,
+                Some(&format),
+                RcBlock::as_ptr(&tap),
+            );
+
+            let results = RcBlock::new(
+                move |result: *mut SFSpeechRecognitionResult, error: *mut NSError| {
+                    if let Some(result) = result.as_ref() {
+                        let text = result.bestTranscription().formattedString().to_string();
+                        app::on_main(move |app| app.listener.heard(session, text));
+                    } else if let Some(error) = error.as_ref() {
+                        let message = error.localizedDescription().to_string();
+                        app::on_main(move |app| app.listener.recognizer_failed(session, message));
+                    }
+                },
+            );
+            let task = recognizer.recognitionTaskWithRequest_resultHandler(&request, &results);
+
+            engine.prepare();
+            if let Err(error) = engine.startAndReturnError() {
+                input.removeTapOnBus(0);
+                task.cancel();
+                return Err(format!(
+                    "The microphone did not start: {}. Check the input device in System Settings.",
+                    error.localizedDescription()
+                ));
+            }
+
+            let tick = RcBlock::new(move |_| {
+                app::on_main(move |app| app.listener.tick(session));
+            });
+            let timer =
+                NSTimer::scheduledTimerWithTimeInterval_repeats_block(TICK_SECONDS, true, &tick);
+
+            Ok(Self {
+                engine,
+                request,
+                task,
+                timer,
+                endpointer: Endpointer::new(Instant::now()),
+            })
+        }
     }
 }
 

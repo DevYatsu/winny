@@ -21,3 +21,17 @@
 - [ ] The panel stays above a full-screen app and follows the active Space.
 - [ ] Clicking **Test** prints `click #1` with `panel_is_key=false`, and the selection stays.
 - [ ] Option+A prints `hotkey received`.
+
+## Liquid Glass (issue #3)
+
+**Result:** `NSGlassEffectView` works from Rust through `objc2-app-kit` (`src/macos/glass.rs`). It compiles and runs on macOS 26.5.2. The look is unverified, because the build environment cannot capture the screen.
+
+**How the view model reaches the renderer:** `src/core/view.rs` defines a plain `ViewModel` struct and a `Renderer` trait. The main loop builds a view model and calls `Renderer::render` on the main thread. `MacRenderer` redraws only when the value differs from the one on screen. The core never calls AppKit.
+
+**Reduce Transparency:** the background becomes a solid `windowBackgroundColor` box. The setting is read on each redraw.
+
+**Needs a human** (`cargo run --example spike_glass`):
+
+- [ ] A rounded Liquid Glass panel shows an icon and text over desktop content.
+- [ ] Text stays readable over light and dark backgrounds, in light and dark mode.
+- [ ] Reduce Transparency switches to a solid background.

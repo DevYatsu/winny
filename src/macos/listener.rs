@@ -2,12 +2,13 @@
 //! `SFSpeechRecognizer`.
 
 use std::ptr::NonNull;
-use std::sync::{Arc, OnceLock};
+use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use block2::RcBlock;
 use objc2::AnyThread;
-use objc2::rc::Retained;
+use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::Bool;
 use objc2_avf_audio::{AVAudioApplication, AVAudioEngine, AVAudioPCMBuffer, AVAudioTime};
 use objc2_foundation::{
@@ -40,20 +41,96 @@ const MIC_DENIED: &str = "Microphone access is off. Allow winny in System Settin
 const SPEECH_DENIED: &str = "Speech recognition is off. Allow winny in System Settings, \
      Privacy & Security, Speech Recognition.";
 
-/// Everything that exists only while audio is flowing.
-struct Capture {
+/// Main-thread state that exists while a session is actively capturing.
+struct Active {
+    timer: Retained<NSTimer>,
+    endpointer: Endpointer,
+}
+
+/// CoreAudio / Speech objects that live exclusively on the serial audio worker
+/// thread so CoreAudio HAL IPC never blocks the macOS main run loop.
+struct RunningAudio {
     engine: Retained<AVAudioEngine>,
     request: Retained<SFSpeechAudioBufferRecognitionRequest>,
     task: Retained<SFSpeechRecognitionTask>,
-    timer: Retained<NSTimer>,
-    endpointer: Endpointer,
+}
+
+impl RunningAudio {
+    fn stop(self) {
+        // Stop the engine before removing the tap so teardown does not
+        // synchronize against a live real-time render thread.
+        // SAFETY: bus 0 is the bus the tap was installed on.
+        unsafe {
+            self.engine.stop();
+            self.engine.inputNode().removeTapOnBus(0);
+            self.engine.reset();
+            self.request.endAudio();
+            self.task.cancel();
+        }
+        // `self` (including `AVAudioEngine`) drops here on the audio worker thread.
+    }
+}
+
+enum AudioCommand {
+    Start {
+        session: SessionId,
+        language: Option<String>,
+        open_at: Arc<OnceLock<Instant>>,
+    },
+    Stop,
+}
+
+fn audio_worker() -> &'static Mutex<Sender<AudioCommand>> {
+    static WORKER: OnceLock<Mutex<Sender<AudioCommand>>> = OnceLock::new();
+    WORKER.get_or_init(|| {
+        let (sender, receiver) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("winny-audio".into())
+            .spawn(move || {
+                let mut current: Option<RunningAudio> = None;
+                for command in receiver {
+                    autoreleasepool(|_| match command {
+                        AudioCommand::Start {
+                            session,
+                            language,
+                            open_at,
+                        } => {
+                            if let Some(old) = current.take() {
+                                old.stop();
+                            }
+                            match RunningAudio::start(session, language.as_deref(), open_at.clone())
+                            {
+                                Ok(running) => {
+                                    current = Some(running);
+                                    app::on_main(move |app| app.listener.started(session, open_at));
+                                }
+                                Err(message) => fail(session, message),
+                            }
+                        }
+                        AudioCommand::Stop => {
+                            if let Some(old) = current.take() {
+                                old.stop();
+                            }
+                        }
+                    });
+                }
+            })
+            .expect("failed to spawn winny-audio thread");
+        Mutex::new(sender)
+    })
+}
+
+fn send_audio(command: AudioCommand) {
+    if let Ok(sender) = audio_worker().lock() {
+        let _ = sender.send(command);
+    }
 }
 
 #[derive(Default)]
 pub struct Listener {
     /// The session that wants audio. Late callbacks for others are dropped.
     wanted: Option<SessionId>,
-    capture: Option<Capture>,
+    active: Option<Active>,
     /// BCP 47 language tag. `None` follows the system language.
     pub language: Option<String>,
 }
@@ -78,9 +155,36 @@ impl Listener {
         if self.wanted != Some(session) {
             return;
         }
-        match Capture::start(session, self.language.as_deref()) {
-            Ok(capture) => self.capture = Some(capture),
-            Err(message) => fail(session, message),
+        let open_at = Arc::new(OnceLock::new());
+        send_audio(AudioCommand::Start {
+            session,
+            language: self.language.clone(),
+            open_at,
+        });
+    }
+
+    fn started(&mut self, session: SessionId, open_at: Arc<OnceLock<Instant>>) {
+        if self.wanted != Some(session) {
+            // The session ended while `AVAudioEngine` was starting on the worker.
+            send_audio(AudioCommand::Stop);
+            return;
+        }
+        // The chime marks the moment the microphone is really open.
+        sound::play(Chime::Wake);
+        let _ = open_at.set(Instant::now() + chime::duration(Chime::Wake) + CHIME_TAIL);
+
+        let tick = RcBlock::new(move |_| {
+            app::on_main(move |app| app.listener.tick(session));
+        });
+        // SAFETY: `scheduledTimerWithTimeInterval_repeats_block` runs on the main run loop.
+        let timer = unsafe {
+            NSTimer::scheduledTimerWithTimeInterval_repeats_block(TICK_SECONDS, true, &tick)
+        };
+        if let Some(old) = self.active.replace(Active {
+            timer,
+            endpointer: Endpointer::new(Instant::now()),
+        }) {
+            old.timer.invalidate();
         }
     }
 
@@ -88,8 +192,8 @@ impl Listener {
         if self.wanted != Some(session) {
             return;
         }
-        if let Some(capture) = &mut self.capture {
-            capture.endpointer.heard(Instant::now(), &transcript);
+        if let Some(active) = &mut self.active {
+            active.endpointer.heard(Instant::now(), &transcript);
             if !transcript.trim().is_empty() {
                 app::post(Input::Session(
                     session,
@@ -103,10 +207,10 @@ impl Listener {
         if self.wanted != Some(session) {
             return;
         }
-        let Some(capture) = &mut self.capture else {
+        let Some(active) = &mut self.active else {
             return;
         };
-        let event = match capture.endpointer.tick(Instant::now()) {
+        let event = match active.endpointer.tick(Instant::now()) {
             Some(Verdict::Commit) => SessionEvent::SilenceAfterSpeech,
             Some(Verdict::NoSpeech) => SessionEvent::NoSpeechTimeout,
             None => return,
@@ -125,19 +229,13 @@ impl Listener {
         }
     }
 
-    /// Stops the engine, which turns the microphone indicator off.
+    /// Stops the engine on the audio worker, which turns the microphone indicator off.
     pub fn stop(&mut self) {
         self.wanted = None;
-        if let Some(capture) = self.capture.take() {
-            capture.timer.invalidate();
-            // SAFETY: bus 0 is the bus the tap was installed on.
-            unsafe {
-                capture.engine.inputNode().removeTapOnBus(0);
-                capture.engine.stop();
-                capture.request.endAudio();
-                capture.task.cancel();
-            }
+        if let Some(active) = self.active.take() {
+            active.timer.invalidate();
         }
+        send_audio(AudioCommand::Stop);
     }
 }
 
@@ -269,16 +367,20 @@ fn on_device_recognizer(language: Option<&str>) -> Result<Retained<SFSpeechRecog
     }
 }
 
-impl Capture {
-    fn start(session: SessionId, language: Option<&str>) -> Result<Self, String> {
+impl RunningAudio {
+    fn start(
+        session: SessionId,
+        language: Option<&str>,
+        open_at: Arc<OnceLock<Instant>>,
+    ) -> Result<Self, String> {
         let recognizer = on_device_recognizer(language)?;
-        // SAFETY: fresh objects, configured on the main thread before use.
+        // SAFETY: fresh objects, configured on the dedicated serial audio thread.
         unsafe {
             let engine = AVAudioEngine::new();
             let input = engine.inputNode();
             let unit: *mut std::ffi::c_void = objc2::msg_send![&input, audioUnit];
             if !unit.is_null() {
-                audio::avoid_headset_microphone(unit);
+                audio::avoid_headset_microphone(unit)?;
             }
             let format = input.outputFormatForBus(0);
             // Installing a tap with an empty format raises an Objective-C exception.
@@ -292,9 +394,8 @@ impl Capture {
 
             // Audio captured while the wake chime sounds is dropped, so that
             // it never reaches the transcript. The time is set once the chime
-            // plays: starting the engine can take longer than the chime lasts.
-            let open_at = Arc::new(OnceLock::<Instant>::new());
-            let gate = open_at.clone();
+            // plays on the main thread.
+            let gate = open_at;
 
             // Runs on the audio thread. Appending there is the documented use.
             let sink = request.clone();
@@ -331,7 +432,10 @@ impl Capture {
 
             engine.prepare();
             if let Err(error) = engine.startAndReturnError() {
+                engine.stop();
                 input.removeTapOnBus(0);
+                engine.reset();
+                request.endAudio();
                 task.cancel();
                 return Err(format!(
                     "The microphone did not start: {}. Check the input device in System Settings.",
@@ -339,22 +443,10 @@ impl Capture {
                 ));
             }
 
-            // The chime marks the moment the microphone is really open.
-            sound::play(Chime::Wake);
-            let _ = open_at.set(Instant::now() + chime::duration(Chime::Wake) + CHIME_TAIL);
-
-            let tick = RcBlock::new(move |_| {
-                app::on_main(move |app| app.listener.tick(session));
-            });
-            let timer =
-                NSTimer::scheduledTimerWithTimeInterval_repeats_block(TICK_SECONDS, true, &tick);
-
             Ok(Self {
                 engine,
                 request,
                 task,
-                timer,
-                endpointer: Endpointer::new(Instant::now()),
             })
         }
     }

@@ -44,6 +44,7 @@ unsafe extern "C" {
         data: *const c_void,
         size: u32,
     ) -> i32;
+    fn AudioUnitUninitialize(unit: *mut c_void) -> i32;
 }
 
 const fn code(name: &[u8; 4]) -> u32 {
@@ -55,6 +56,18 @@ const GLOBAL: u32 = code(b"glob");
 const INPUT: u32 = code(b"inpt");
 /// `kAudioOutputUnitProperty_CurrentDevice`.
 const CURRENT_DEVICE: u32 = 2000;
+/// `kAudioHardwareIllegalOperationError` (`'nope'`).
+const ILLEGAL_OPERATION: i32 = code(b"nope") as i32;
+
+fn format_status(status: i32) -> String {
+    let bytes = status.to_be_bytes();
+    if bytes.iter().all(|b| b.is_ascii_graphic() || *b == b' ') {
+        let tag = std::str::from_utf8(&bytes).unwrap_or("????");
+        format!("'{tag}' ({status})")
+    } else {
+        status.to_string()
+    }
+}
 
 fn read<T: Default>(object: u32, selector: &[u8; 4], scope: u32) -> Option<T> {
     let address = Address {
@@ -138,15 +151,17 @@ fn built_in_instead() -> Option<u32> {
 /// Points an input audio unit at the built-in microphone when the default one
 /// is a Bluetooth headset. Call before reading the unit's format.
 ///
+/// Returns an error if the switch fails so the caller does not open the
+/// Bluetooth headset microphone and trigger an A2DP-to-HFP reconfiguration.
+///
 /// # Safety
 ///
 /// `unit` must be a live input AudioUnit, such as an `AVAudioInputNode`'s.
-pub unsafe fn avoid_headset_microphone(unit: *mut c_void) {
+pub unsafe fn avoid_headset_microphone(unit: *mut c_void) -> Result<(), String> {
     let Some(device) = built_in_instead() else {
-        return;
+        return Ok(());
     };
-    // SAFETY: the caller passes a live unit; the property takes a device id.
-    let status = unsafe {
+    let set_device = || unsafe {
         AudioUnitSetProperty(
             unit,
             CURRENT_DEVICE,
@@ -156,10 +171,23 @@ pub unsafe fn avoid_headset_microphone(unit: *mut c_void) {
             size_of::<u32>() as u32,
         )
     };
+    // SAFETY: the caller passes a live unit; the property takes a device id.
+    let mut status = set_device();
+    if status == ILLEGAL_OPERATION {
+        // An already-initialized AUHAL rejects device changes with `'nope'`.
+        // Uninitialize and retry once before giving up.
+        unsafe { AudioUnitUninitialize(unit) };
+        status = set_device();
+    }
     if status == 0 {
         log!("recording from the built-in microphone, not the headset");
+        Ok(())
     } else {
-        log!("could not switch to the built-in microphone: {status}");
+        let code = format_status(status);
+        log!("could not switch to the built-in microphone: {code}");
+        Err(format!(
+            "Could not switch to the built-in microphone ({code}). Try again in a moment."
+        ))
     }
 }
 

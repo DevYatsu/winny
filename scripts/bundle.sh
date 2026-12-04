@@ -14,5 +14,13 @@ mkdir -p "$app/Contents/MacOS"
 cp packaging/Info.plist "$app/Contents/Info.plist"
 cp "$target_dir/release/winny" "$app/Contents/MacOS/winny"
 
-codesign --force --sign "${CODESIGN_IDENTITY:--}" --identifier com.devyatsu.winny "$app"
+identity=${CODESIGN_IDENTITY:--}
+if [ "$identity" = "-" ]; then
+    codesign --force --sign - --identifier com.devyatsu.winny "$app"
+else
+    # Notarization requires the hardened runtime and a timestamp. The
+    # entitlements keep the microphone and Apple events usable under it.
+    codesign --force --sign "$identity" --identifier com.devyatsu.winny \
+        --options runtime --timestamp --entitlements packaging/winny.entitlements "$app"
+fi
 echo "Built $app"

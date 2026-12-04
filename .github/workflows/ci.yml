@@ -1,0 +1,76 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  MACOSX_DEPLOYMENT_TARGET: "26.0"
+
+jobs:
+  check:
+    name: Format, lint and test
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install the toolchain
+        run: rustup toolchain install
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: check-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+
+  audit:
+    name: Audit dependencies
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install cargo-audit
+        run: cargo +stable install cargo-audit --locked
+      - run: cargo +stable audit
+
+  bundle:
+    name: Build the app
+    needs: check
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install the toolchain
+        run: rustup toolchain install
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: bundle-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - run: ./scripts/bundle.sh
+      - name: Verify the bundle
+        run: |
+          plutil -lint target/winny.app/Contents/Info.plist packaging/winny.entitlements
+          codesign --verify --strict --verbose=2 target/winny.app
+          ditto -c -k --keepParent target/winny.app winny.zip
+      - uses: actions/upload-artifact@v7
+        with:
+          name: winny-${{ github.sha }}
+          path: winny.zip
+          retention-days: 14

@@ -33,8 +33,9 @@ pub fn spec() -> ToolSpec {
         name: SET_BUTTONS.into(),
         description: "Choose the buttons of your reply. Call it in the same turn as the text. \
             Without it the reply gets a Copy button. A Close button is always there. \
-            copy_code puts a button under one code block (block counts from 1): use it for \
-            commands or snippets the user will paste. copy_text copies a value quoted \
+            copy_code puts a button under one code block (block counts from 1): always use it, \
+            never copy_text, for commands or snippets in a code block. copy_text copies a \
+            value quoted \
             exactly in your reply, such as a number or an address. open_link opens a URL \
             written in your reply. copy_reply copies everything. Add only what helps, in \
             the order you want them; an empty list leaves only Close."

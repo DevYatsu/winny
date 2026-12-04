@@ -64,6 +64,12 @@ winny recognizes one language per recording. It cannot detect which language you
 
 A local server works too, without a key. With the official Anthropic endpoint and a model that supports it, winny asks for server-side fallback (beta): if the model declines a request, Anthropic retries it on another Claude model.
 
+## Continuous integration and releases
+
+- **CI** (`.github/workflows/ci.yml`) runs on pull requests and on `master`: format check, lints, tests, a dependency audit, and a bundle build that it verifies and uploads.
+- **Releases** (`.github/workflows/release.yml`) run on a `v*` tag that matches the version in `Cargo.toml`. The workflow tests, builds, and publishes a zip with its SHA-256 checksum.
+- Without secrets, a release is ad-hoc signed, and macOS warns people who download it. To sign and notarize, add the repository secrets `MACOS_CERTIFICATE` (base64 of a Developer ID `.p12`), `MACOS_CERTIFICATE_PASSWORD`, `CODESIGN_IDENTITY`, `APPLE_ID`, `APPLE_TEAM_ID` and `APPLE_APP_PASSWORD` (an app-specific password).
+
 ## Privacy
 
 - Speech is recognized on your Mac. Audio never leaves it.

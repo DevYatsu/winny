@@ -30,3 +30,11 @@ CODESIGN_IDENTITY="Apple Development: You (TEAMID)" ./scripts/bundle.sh
 The bundle identifier is always `com.devyatsu.winny`.
 
 An ad-hoc signature changes whenever the binary changes. macOS may then ask for Microphone, Speech Recognition, Accessibility and Automation access again after a rebuild. Signing with a stable identity is the way to keep grants across rebuilds. To reset stale grants, run `tccutil reset All com.devyatsu.winny`.
+
+## Use
+
+Press Option+A to start. Press it again to send. Esc cancels or closes.
+
+## Logs
+
+winny logs to `~/Library/Logs/winny.log`.

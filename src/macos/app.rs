@@ -1,7 +1,88 @@
-//! Process entry point on macOS.
+//! The macOS composition root: owns the controller and its adapters.
+//!
+//! Everything here lives on the main thread. Other threads and AppKit
+//! callbacks reach it through [`post`], which also prevents re-entrancy.
 
+use std::cell::RefCell;
+
+use block2::RcBlock;
+use dispatch2::DispatchQueue;
 use objc2::MainThreadMarker;
 use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
+use objc2_foundation::NSTimer;
+
+use super::hotkeys::Hotkeys;
+use super::log::log;
+use super::render::MacRenderer;
+use crate::core::session::{Effect, Input, SessionController, SessionEvent, SessionId, State};
+use crate::core::view::{Renderer, ViewModel};
+
+const DONE_SECONDS: f64 = 1.4;
+const ERROR_SECONDS: f64 = 12.0;
+
+struct App {
+    controller: SessionController,
+    renderer: MacRenderer,
+    hotkeys: Hotkeys,
+}
+
+thread_local! {
+    static APP: RefCell<Option<App>> = const { RefCell::new(None) };
+}
+
+/// Queues an input for the controller. Callable from any thread.
+pub fn post(input: Input) {
+    DispatchQueue::main().exec_async(move || {
+        APP.with(|app| {
+            if let Some(app) = app.borrow_mut().as_mut() {
+                app.handle(input);
+            }
+        });
+    });
+}
+
+impl App {
+    fn handle(&mut self, input: Input) {
+        let before = self.controller.state();
+        for effect in self.controller.handle(input) {
+            self.perform(effect);
+        }
+        let after = self.controller.state();
+        if before != after {
+            log!("{before:?} -> {after:?}");
+        }
+        self.renderer.render(&ViewModel::of(&self.controller));
+    }
+
+    fn perform(&mut self, effect: Effect) {
+        match effect {
+            Effect::RegisterEscape => self.hotkeys.claim_escape(true),
+            Effect::UnregisterEscape => self.hotkeys.claim_escape(false),
+            Effect::StartDisplayTimer(session, state) => start_display_timer(session, state),
+            // These adapters arrive with later slices.
+            Effect::StartListening(_)
+            | Effect::StopListening
+            | Effect::AskModel(..)
+            | Effect::ExecuteTool(..)
+            | Effect::ContinueModel(..)
+            | Effect::Cancel(_) => {}
+        }
+    }
+}
+
+fn start_display_timer(session: SessionId, state: State) {
+    let seconds = match state {
+        State::Done => DONE_SECONDS,
+        State::Error => ERROR_SECONDS,
+        // An answer stays until the user closes it.
+        _ => return,
+    };
+    let fire = RcBlock::new(move |_| {
+        post(Input::Session(session, SessionEvent::DisplayTimerElapsed));
+    });
+    // SAFETY: the block is `'static` and runs on the main run loop.
+    unsafe { NSTimer::scheduledTimerWithTimeInterval_repeats_block(seconds, false, &fire) };
+}
 
 /// Runs winny as an accessory app until the process is terminated.
 pub fn run() {
@@ -9,5 +90,13 @@ pub fn run() {
     let app = NSApplication::sharedApplication(mtm);
     // `LSUIElement` covers the bundled app. This call also covers `cargo run`.
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+    APP.with(|slot| {
+        *slot.borrow_mut() = Some(App {
+            controller: SessionController::new(),
+            renderer: MacRenderer::new(mtm),
+            hotkeys: Hotkeys::new(Hotkeys::default_activation()),
+        });
+    });
+    log!("ready");
     app.run();
 }

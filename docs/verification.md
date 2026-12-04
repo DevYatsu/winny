@@ -18,3 +18,10 @@ Checks that need a human on a real Mac. Close each issue once its boxes pass. Bu
 - [ ] Saying nothing returns to Idle after 6 s.
 - [ ] A denied speech permission shows an error and returns to Idle.
 - [ ] Option+A while speaking sends immediately.
+
+## #7 LLM endpoint (end to end)
+
+Unit tests cover the HTTP adapter against a local fake server. No real request has been made.
+
+- [ ] With a real key, a spoken question logs a reply.
+- [ ] The spinner animates while the model thinks, and Esc still works.

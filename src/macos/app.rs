@@ -11,6 +11,7 @@ use objc2::MainThreadMarker;
 use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
 use objc2_foundation::NSTimer;
 
+use super::brain::Brain;
 use super::hotkeys::Hotkeys;
 use super::listener::Listener;
 use super::log::log;
@@ -26,6 +27,7 @@ pub(super) struct App {
     renderer: MacRenderer,
     hotkeys: Hotkeys,
     pub(super) listener: Listener,
+    brain: Brain,
 }
 
 thread_local! {
@@ -57,6 +59,10 @@ impl App {
         let after = self.controller.state();
         if before != after {
             log!("{before:?} -> {after:?}");
+            // Until the bubble exists, the log is where replies appear.
+            if matches!(after, State::Answer | State::Error) {
+                log!("{}", self.controller.message());
+            }
         }
         self.renderer.render(&ViewModel::of(&self.controller));
     }
@@ -68,13 +74,10 @@ impl App {
             Effect::StartDisplayTimer(session, state) => start_display_timer(session, state),
             Effect::StartListening(session) => self.listener.start(session),
             Effect::StopListening => self.listener.stop(),
-            // Until the LLM adapter exists, the transcript is only logged.
-            Effect::AskModel(session, transcript) => {
-                log!("transcript: {transcript}");
-                post(Input::Session(session, SessionEvent::ModelDone));
-            }
+            Effect::AskModel(session, transcript) => self.brain.ask(session, transcript),
+            Effect::Cancel(_) => self.brain.cancel(),
             // These adapters arrive with later slices.
-            Effect::ExecuteTool(..) | Effect::ContinueModel(..) | Effect::Cancel(_) => {}
+            Effect::ExecuteTool(..) | Effect::ContinueModel(..) => {}
         }
     }
 }
@@ -99,12 +102,17 @@ pub fn run() {
     let app = NSApplication::sharedApplication(mtm);
     // `LSUIElement` covers the bundled app. This call also covers `cargo run`.
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+    let brain = match Brain::new() {
+        Ok(brain) => brain,
+        Err(e) => return log!("cannot start the async runtime: {e}"),
+    };
     APP.with(|slot| {
         *slot.borrow_mut() = Some(App {
             controller: SessionController::new(),
             renderer: MacRenderer::new(mtm),
             hotkeys: Hotkeys::new(Hotkeys::default_activation()),
             listener: Listener::default(),
+            brain,
         });
     });
     log!("ready");

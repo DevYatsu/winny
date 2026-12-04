@@ -38,3 +38,21 @@ Press Option+A to start. Press it again to send. Esc cancels or closes.
 ## Logs
 
 winny logs to `~/Library/Logs/winny.log`.
+
+## Configuration
+
+Create `~/.config/voice-assistant/config.toml`. winny reads it at the start of every request.
+
+```toml
+# winny settings.
+
+# Any OpenAI-compatible endpoint with tool support. The recommended setup is
+# DeepSeek through OpenRouter. A local server works too.
+endpoint = "https://openrouter.ai/api/v1"
+model = "deepseek/deepseek-v4.1-flash"
+
+# Leave empty for a local server that needs no key.
+api_key = ""
+```
+
+With this setup, the text of your request goes to OpenRouter and then to the model provider. Restrict the file with `chmod 600`.

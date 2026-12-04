@@ -1,6 +1,7 @@
 //! macOS adapters.
 
 pub mod app;
+pub mod brain;
 pub mod button;
 pub mod glass;
 pub mod hotkeys;

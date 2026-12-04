@@ -3,8 +3,8 @@
 use objc2::rc::Retained;
 use objc2::{MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSColor, NSFont, NSImage, NSImageSymbolConfiguration, NSImageView, NSTextField, NSView,
-    NSWorkspace,
+    NSAccessibility, NSColor, NSFont, NSImage, NSImageSymbolConfiguration, NSImageView,
+    NSProgressIndicator, NSProgressIndicatorStyle, NSTextField, NSView, NSWorkspace,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 
@@ -17,6 +17,7 @@ const HUD_SIZE: f64 = 72.0;
 const HUD_RADIUS: f64 = 22.0;
 const ICON_POINTS: f64 = 30.0;
 const PADDING: f64 = 14.0;
+const SPINNER_SIZE: f64 = 32.0;
 
 pub struct MacRenderer {
     mtm: MainThreadMarker,
@@ -44,8 +45,13 @@ impl MacRenderer {
         icon.setFrame(rect(0.0, 0.0, HUD_SIZE, HUD_SIZE));
 
         let content = NSView::initWithFrame(NSView::alloc(mtm), rect(0.0, 0.0, HUD_SIZE, HUD_SIZE));
-        content.addSubview(&icon);
-        self.icon = Some(icon);
+        if hud.icon == Icon::Waiting && !reduce_motion() {
+            content.addSubview(&spinner(mtm, &label));
+            self.icon = None;
+        } else {
+            content.addSubview(&icon);
+            self.icon = Some(icon);
+        }
 
         if let Some(caption) = &hud.caption {
             let text = NSTextField::labelWithString(&NSString::from_str(caption), mtm);
@@ -68,7 +74,11 @@ impl Renderer for MacRenderer {
         }
         match (&view.hud, &self.shown.hud, &self.icon) {
             // The microphone level changes often: swap only the image.
-            (Some(new), Some(old), Some(icon)) if new.caption == old.caption => {
+            (Some(new), Some(old), Some(icon))
+                if new.caption == old.caption
+                    && matches!(new.icon, Icon::Speaker { .. })
+                    && matches!(old.icon, Icon::Speaker { .. }) =>
+            {
                 set_symbol(
                     icon,
                     new.icon,
@@ -116,14 +126,31 @@ fn symbol(mtm: MainThreadMarker) -> Retained<NSImageView> {
 }
 
 fn set_symbol(view: &NSImageView, icon: Icon, description: &NSString) {
-    let reduce_motion = NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion();
-    let (name, value) = symbol_for(icon, reduce_motion);
+    let (name, value) = symbol_for(icon, reduce_motion());
     let image = NSImage::imageWithSystemSymbolName_variableValue_accessibilityDescription(
         &NSString::from_str(name),
         value,
         Some(description),
     );
     view.setImage(image.as_deref());
+}
+
+fn reduce_motion() -> bool {
+    NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
+}
+
+/// An animated activity indicator, centred in the HUD.
+fn spinner(mtm: MainThreadMarker, description: &NSString) -> Retained<NSProgressIndicator> {
+    let inset = (HUD_SIZE - SPINNER_SIZE) / 2.0;
+    let spinner = NSProgressIndicator::initWithFrame(
+        NSProgressIndicator::alloc(mtm),
+        rect(inset, inset, SPINNER_SIZE, SPINNER_SIZE),
+    );
+    spinner.setStyle(NSProgressIndicatorStyle::Spinning);
+    spinner.setAccessibilityLabel(Some(description));
+    // SAFETY: no sender is required.
+    unsafe { spinner.startAnimation(None) };
+    spinner
 }
 
 pub(super) fn rect(x: f64, y: f64, width: f64, height: f64) -> NSRect {

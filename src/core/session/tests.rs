@@ -4,12 +4,13 @@ use super::*;
 use crate::core::chime::Chime;
 use crate::core::tool::{Risk, ToolResult};
 
-const ALL: [State; 8] = [
+const ALL: [State; 9] = [
     State::Idle,
     State::Listening,
     State::Thinking,
     State::AwaitingApproval,
     State::Executing,
+    State::FollowUp,
     State::Answer,
     State::Done,
     State::Error,
@@ -63,6 +64,7 @@ fn in_state(state: State) -> SessionController {
         State::Thinking => return c,
         State::AwaitingApproval => SessionEvent::ModelToolRequests(vec![request("a", true)]),
         State::Executing => SessionEvent::ModelToolRequests(vec![request("a", false)]),
+        State::FollowUp => SessionEvent::ModelReply("hi".into()),
         State::Answer => SessionEvent::ModelAnswer("hi".into()),
         State::Done => SessionEvent::ModelDone,
         State::Error => SessionEvent::Failed("boom".into()),
@@ -97,6 +99,7 @@ fn hotkey_row() {
         (Thinking, Thinking),
         (AwaitingApproval, AwaitingApproval),
         (Executing, Executing),
+        (FollowUp, Answer),
         (Answer, Listening),
         (Done, Listening),
         (Error, Listening),
@@ -153,7 +156,9 @@ fn escape_row() {
         assert_eq!(c.state(), State::Idle, "from {from:?}");
         match from {
             State::Idle => assert!(fx.is_empty()),
-            State::Listening => assert!(fx.contains(&Effect::StopListening)),
+            State::Listening | State::FollowUp => {
+                assert!(fx.contains(&Effect::StopListening))
+            }
             State::Thinking | State::AwaitingApproval | State::Executing => {
                 assert!(matches!(fx[0], Effect::Cancel(_)))
             }
@@ -178,7 +183,10 @@ fn silence_row() {
     session(&mut c, SessionEvent::Transcript("x".into()));
     session(&mut c, SessionEvent::SilenceAfterSpeech);
     assert_eq!(c.state(), State::Thinking);
-    for from in ALL.into_iter().filter(|s| *s != State::Listening) {
+    for from in ALL
+        .into_iter()
+        .filter(|s| !matches!(s, State::Listening | State::FollowUp))
+    {
         let mut c = in_state(from);
         assert!(session(&mut c, SessionEvent::SilenceAfterSpeech).is_empty());
         assert_eq!(c.state(), from);
@@ -189,7 +197,10 @@ fn silence_row() {
 fn no_speech_timeout_row() {
     assert_session_row(
         SessionEvent::NoSpeechTimeout,
-        &[(State::Listening, State::Idle)],
+        &[
+            (State::Listening, State::Idle),
+            (State::FollowUp, State::Answer),
+        ],
     );
 }
 
@@ -267,6 +278,7 @@ fn failure_row() {
         SessionEvent::Failed("no".into()),
         &[
             (State::Listening, State::Error),
+            (State::FollowUp, State::Error),
             (State::Thinking, State::Error),
             (State::Executing, State::Error),
         ],
@@ -281,7 +293,13 @@ fn close_and_timer_row() {
 
         let mut c = in_state(from);
         user(&mut c, UserEvent::Close);
-        assert_eq!(c.state(), to, "close in {from:?}");
+        // The reply on screen during a follow-up can be closed too.
+        let after_close = if from == State::FollowUp {
+            State::Idle
+        } else {
+            to
+        };
+        assert_eq!(c.state(), after_close, "close in {from:?}");
 
         let mut c = in_state(from);
         session(&mut c, SessionEvent::DisplayTimerElapsed);
@@ -513,4 +531,79 @@ fn asking_for_settings_opens_them_without_the_model() {
     assert!(effects.contains(&Effect::OpenSettings));
     assert!(!effects.iter().any(|e| matches!(e, Effect::AskModel(..))));
     assert_eq!(c.state(), State::Idle);
+}
+
+#[test]
+fn model_reply_row() {
+    assert_session_row(
+        SessionEvent::ModelReply("a".into()),
+        &[(State::Thinking, State::FollowUp)],
+    );
+}
+
+#[test]
+fn a_follow_up_continues_the_same_conversation_under_a_new_id() {
+    let mut c = in_state(State::FollowUp);
+    let first = c.session_id().unwrap();
+    session(&mut c, SessionEvent::Transcript(" and then? ".into()));
+    let fx = session(&mut c, SessionEvent::SilenceAfterSpeech);
+    assert_eq!(
+        fx,
+        [
+            Effect::StopListening,
+            Effect::FollowUp(first, "and then?".into())
+        ]
+    );
+    let fx = session(&mut c, SessionEvent::ModelReply("more".into()));
+    let second = c.session_id().unwrap();
+    assert_ne!(first, second);
+    assert_eq!(fx, [Effect::StartListening(second)]);
+    assert_eq!(c.message(), "more");
+    // A late event of the earlier turn changes nothing.
+    assert!(
+        c.handle(Input::Session(first, SessionEvent::NoSpeechTimeout))
+            .is_empty()
+    );
+}
+
+#[test]
+fn an_open_conversation_resumes_with_the_hotkey_and_a_finished_one_does_not() {
+    let mut c = in_state(State::FollowUp);
+    session(&mut c, SessionEvent::NoSpeechTimeout);
+    let fx = user(&mut c, UserEvent::Hotkey);
+    assert_eq!(c.state(), State::FollowUp);
+    assert_eq!(c.message(), "hi");
+    assert!(matches!(fx[..], [Effect::StartListening(_)]));
+
+    session(&mut c, SessionEvent::Transcript("bye".into()));
+    user(&mut c, UserEvent::Hotkey);
+    session(&mut c, SessionEvent::ModelAnswer("bye".into()));
+    user(&mut c, UserEvent::Hotkey);
+    assert_eq!(c.state(), State::Listening);
+    assert_eq!(c.message(), "");
+}
+
+#[test]
+fn a_silent_reply_without_follow_up_ends_the_session() {
+    let mut c = in_state(State::Thinking);
+    session(&mut c, SessionEvent::ModelReply(String::new()));
+    assert_eq!(c.state(), State::FollowUp);
+    session(&mut c, SessionEvent::NoSpeechTimeout);
+    assert_eq!(c.state(), State::Idle);
+}
+
+#[test]
+fn untrusted_text_stays_untrusted_in_later_turns() {
+    let mut c = in_state(State::Thinking);
+    let mut read = request("a", false);
+    read.reads_untrusted = true;
+    session(&mut c, SessionEvent::ModelToolRequests(vec![read]));
+    session(&mut c, SessionEvent::ToolFinished(result("a")));
+    session(&mut c, SessionEvent::ModelReply("read it".into()));
+    session(&mut c, SessionEvent::Transcript("send it".into()));
+    session(&mut c, SessionEvent::SilenceAfterSpeech);
+    let mut send = request("b", false);
+    send.risk = Risk::External;
+    session(&mut c, SessionEvent::ModelToolRequests(vec![send]));
+    assert_eq!(c.state(), State::AwaitingApproval);
 }

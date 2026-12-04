@@ -119,6 +119,15 @@ Unit tests cover the spoken request, the file edit and saving. Nobody has seen t
 - [ ] Save, Cancel, Esc and an invalid value behave as expected.
 - [ ] "Open Spotify settings" does not open winny's window.
 
+## Continuous conversation
+
+Unit tests cover the turns, ending the conversation and the trust rule across turns. Not tried by voice.
+
+- [ ] After a question, the reply shows "Listening…", and a follow-up is understood in context.
+- [ ] "Thanks, bye" and a simple action such as "open github.com" end the conversation.
+- [ ] After a silence the reply stays, and Option+A resumes the same conversation.
+- [ ] The wake chime before each follow-up is not annoying, and background noise does not send turns.
+
 ## Speech language
 
 On the development Mac only de-DE and four English variants support on-device recognition.

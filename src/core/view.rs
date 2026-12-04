@@ -86,6 +86,12 @@ impl ViewModel {
                 },
                 "winny is listening",
             ),
+            State::FollowUp => (
+                Icon::Voice {
+                    level: controller.level(),
+                },
+                "winny is listening for your reply",
+            ),
             State::Thinking | State::Executing => (Icon::Waiting, "winny is working"),
             State::AwaitingApproval => (Icon::Approval, "winny is waiting for your approval"),
             State::Answer => (Icon::Reply, "winny answered"),
@@ -93,6 +99,12 @@ impl ViewModel {
             State::Error => (Icon::Warning, "winny failed"),
         };
         let sheet = match controller.state() {
+            // The open microphone is said in words: the reply covers the HUD.
+            State::FollowUp if !controller.message().is_empty() => Some(bubble(
+                "Listening… reply, or press Esc",
+                controller.message(),
+                Format::Markdown,
+            )),
             // The answer speaks for itself: a title would only take room.
             State::Answer => Some(bubble("", controller.message(), Format::Markdown)),
             State::Error => Some(bubble(

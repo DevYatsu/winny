@@ -71,7 +71,8 @@ impl App {
             input,
             Input::Session(
                 _,
-                SessionEvent::ModelAnswer(_)
+                SessionEvent::ModelReply(_)
+                    | SessionEvent::ModelAnswer(_)
                     | SessionEvent::ModelDone
                     | SessionEvent::ModelToolRequests(_)
             )
@@ -119,6 +120,10 @@ impl App {
             Effect::AskModel(session, transcript) => {
                 self.asked = Some(Instant::now());
                 self.brain.ask(session, transcript);
+            }
+            Effect::FollowUp(session, transcript) => {
+                self.asked = Some(Instant::now());
+                self.brain.follow_up(session, transcript);
             }
             Effect::Cancel(_) => self.brain.cancel(),
             Effect::ExecuteTool(session, step) => {

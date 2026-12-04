@@ -26,9 +26,13 @@ winny runs in the background. It has no Dock icon, no Cmd+Tab entry and no menu 
 |---|---|
 | Start speaking | Press Option+A |
 | Send | Pause briefly, or press Option+A again |
+| Reply | Just speak: winny listens again after each answer |
+| Resume after a silence | Press Option+A while the answer is still shown |
 | Cancel or close | Press Esc |
 | Open settings | Say "settings", "paramètres", "Einstellungen", "ajustes", and so on |
 | Quit | Run `pkill -x winny` in a terminal |
+
+A conversation continues until winny judges it finished, for example when you say goodbye or after a simple action. The microphone is open only while winny shows that it is listening. Whatever it hears then is sent to the model.
 
 You can ask a question, open a website, work with your clipboard or selected text, control Spotify, or have winny propose shell commands. Every command waits for your approval and shows its exact text first. Selected text needs Accessibility access. Spotify needs Automation access.
 

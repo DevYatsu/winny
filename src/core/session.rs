@@ -2,7 +2,8 @@
 //!
 //! Adapters send it [`Input`]s and perform the [`Effect`]s it returns. It is a
 //! pure state machine, so it needs no OS, clock or thread to be tested.
-//! A session is one trip from Idle back to Idle.
+//! A session is one trip from Idle back to Idle. It may hold a conversation of
+//! several turns: after a reply, winny listens again until the model ends it.
 
 use std::collections::VecDeque;
 
@@ -28,6 +29,8 @@ pub enum State {
     Thinking,
     AwaitingApproval,
     Executing,
+    /// A reply may be on screen and the microphone is open for what follows.
+    FollowUp,
     Answer,
     Done,
     Error,
@@ -82,7 +85,11 @@ pub enum SessionEvent {
     Transcript(String),
     SilenceAfterSpeech,
     NoSpeechTimeout,
+    /// A reply that leaves the conversation open. It may be empty.
+    ModelReply(String),
+    /// The last reply: the conversation is over.
     ModelAnswer(String),
+    /// The conversation is over and there is nothing to read.
     ModelDone,
     /// One model turn. Several requests form a step-by-step plan.
     ModelToolRequests(Vec<ToolRequest>),
@@ -107,6 +114,8 @@ pub enum Effect {
     StopListening,
     /// Start a conversation with the transcript.
     AskModel(SessionId, String),
+    /// Say something more in the current conversation.
+    FollowUp(SessionId, String),
     ExecuteTool(SessionId, Step),
     /// Return the results of the last model turn and ask for the next one.
     ContinueModel(SessionId, Vec<StepResult>),
@@ -131,6 +140,8 @@ struct Session {
     /// read before the next approval.
     last_output: Option<(Step, ToolResult)>,
     message: String,
+    /// The model has not ended the conversation.
+    open: bool,
     /// A step has read text that could carry injected instructions.
     holds_untrusted_text: bool,
 }
@@ -174,7 +185,7 @@ impl SessionController {
     /// Microphone loudness step. Zero outside Listening.
     pub fn level(&self) -> u8 {
         match self.state {
-            State::Listening => self.session.level,
+            State::Listening | State::FollowUp => self.session.level,
             _ => 0,
         }
     }
@@ -222,12 +233,15 @@ impl SessionController {
                 self.begin(fx);
             }
             (UserEvent::Hotkey, Listening) => self.send(fx),
+            (UserEvent::Hotkey, FollowUp) => self.send_follow_up(fx),
+            // The microphone closed on an open conversation: open it again.
+            (UserEvent::Hotkey, Answer) if self.session.open => self.listen_again(fx),
             // Escape stays registered across "close, then Listening".
             (UserEvent::Hotkey, Answer | Done | Error) => self.begin(fx),
             (UserEvent::Hotkey, Thinking | AwaitingApproval | Executing) => {}
 
             (UserEvent::Escape, Idle) => {}
-            (UserEvent::Escape, Listening) => {
+            (UserEvent::Escape, Listening) | (UserEvent::Escape | UserEvent::Close, FollowUp) => {
                 fx.push(Effect::StopListening);
                 self.end(fx);
             }
@@ -251,19 +265,29 @@ impl SessionController {
     fn on_session(&mut self, event: SessionEvent, fx: &mut Vec<Effect>) {
         use State::*;
         match (event, self.state) {
-            (SessionEvent::AudioLevel(level), Listening) => self.session.level = level,
-            (SessionEvent::Transcript(text), Listening) => self.session.transcript = text,
+            (SessionEvent::AudioLevel(level), Listening | FollowUp) => self.session.level = level,
+            (SessionEvent::Transcript(text), Listening | FollowUp) => {
+                self.session.transcript = text;
+            }
+            (SessionEvent::SilenceAfterSpeech, FollowUp) => self.send_follow_up(fx),
+            (SessionEvent::NoSpeechTimeout, FollowUp) => self.stop_waiting(fx),
+            (SessionEvent::ModelReply(text), Thinking) => {
+                self.session.open = true;
+                self.session.message = text;
+                self.listen_again(fx);
+            }
             (SessionEvent::SilenceAfterSpeech, Listening) => self.send(fx),
             (SessionEvent::NoSpeechTimeout, Listening) => {
                 fx.push(Effect::StopListening);
                 self.end(fx);
             }
-            (SessionEvent::ModelAnswer(text), Thinking) => self.show(Answer, text, fx),
-            (SessionEvent::ModelDone, Thinking) => self.show(Done, String::new(), fx),
+            (SessionEvent::ModelAnswer(text), Thinking) => self.finish(Answer, text, fx),
+            (SessionEvent::ModelDone, Thinking) => self.finish(Done, String::new(), fx),
             (SessionEvent::ModelToolRequests(requests), Thinking) => self.plan(requests, fx),
             (SessionEvent::ToolFinished(result), Executing) => self.finish_step(result, fx),
-            (SessionEvent::Failed(message), Listening | Thinking | Executing) => {
-                if self.state == Listening {
+            (SessionEvent::Failed(message), Listening | FollowUp | Thinking | Executing) => {
+                self.session.open = false;
+                if matches!(self.state, Listening | FollowUp) {
                     fx.push(Effect::StopListening);
                 } else {
                     fx.push(Effect::Cancel(SessionId(self.session.id)));
@@ -308,6 +332,49 @@ impl SessionController {
         }
     }
 
+    /// Opens the microphone for the next turn of the conversation. Each turn
+    /// gets a new id, so that late events of the previous one are dropped.
+    fn listen_again(&mut self, fx: &mut Vec<Effect>) {
+        self.last_session += 1;
+        self.session.id = self.last_session;
+        self.session.transcript.clear();
+        self.session.level = 0;
+        self.state = State::FollowUp;
+        fx.push(Effect::StartListening(SessionId(self.session.id)));
+    }
+
+    fn send_follow_up(&mut self, fx: &mut Vec<Effect>) {
+        let text = self.session.transcript.trim().to_owned();
+        if text.is_empty() {
+            return self.stop_waiting(fx);
+        }
+        fx.push(Effect::StopListening);
+        if is_settings_request(&text) {
+            fx.push(Effect::OpenSettings);
+            self.end(fx);
+        } else {
+            self.state = State::Thinking;
+            fx.push(Effect::FollowUp(SessionId(self.session.id), text));
+        }
+    }
+
+    /// Nothing more was said. A reply stays readable and the conversation can
+    /// still be resumed; without one there is nothing left to show.
+    fn stop_waiting(&mut self, fx: &mut Vec<Effect>) {
+        fx.push(Effect::StopListening);
+        if self.session.message.is_empty() {
+            self.end(fx);
+        } else {
+            self.state = State::Answer;
+        }
+    }
+
+    /// Shows the end of a conversation.
+    fn finish(&mut self, state: State, message: String, fx: &mut Vec<Effect>) {
+        self.session.open = false;
+        self.show(state, message, fx);
+    }
+
     fn show(&mut self, state: State, message: String, fx: &mut Vec<Effect>) {
         self.state = state;
         self.session.message = message;
@@ -320,7 +387,7 @@ impl SessionController {
 
     fn plan(&mut self, requests: Vec<ToolRequest>, fx: &mut Vec<Effect>) {
         if requests.is_empty() {
-            return self.show(State::Done, String::new(), fx);
+            return self.finish(State::Done, String::new(), fx);
         }
         self.session.results.clear();
         for request in requests {
@@ -400,7 +467,8 @@ impl SessionController {
             list(&self.session.ran),
             list(&skipped)
         );
-        self.show(State::Answer, report, fx);
+        // The skipped calls have no results, so the model cannot be asked again.
+        self.finish(State::Answer, report, fx);
     }
 
     fn is_current(&self, id: StepId) -> bool {

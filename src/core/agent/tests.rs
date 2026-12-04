@@ -152,7 +152,7 @@ fn a_tool_call_is_dispatched_and_its_result_returned() {
     let (tools, runs) = setup();
     let model = model(vec![calls("echo", r#"{"text":"hi"}"#), says("done")]);
     let controller = run(&model, &tools);
-    assert_eq!(controller.state(), State::Answer);
+    assert_eq!(controller.state(), State::FollowUp);
     assert_eq!(runs.load(Ordering::SeqCst), 1);
     assert_eq!(returned(&model), r#"{"status":"ok","content":"hi"}"#);
 }
@@ -167,7 +167,7 @@ fn unknown_tools_and_bad_arguments_return_errors_without_running() {
     ] {
         let (tools, runs) = setup();
         let model = model(vec![calls(name, arguments), says("sorry")]);
-        assert_eq!(run(&model, &tools).state(), State::Answer);
+        assert_eq!(run(&model, &tools).state(), State::FollowUp);
         assert_eq!(runs.load(Ordering::SeqCst), 0);
         assert!(returned(&model).contains(code), "{}", returned(&model));
     }
@@ -193,4 +193,42 @@ fn timeouts_and_the_output_cap_are_enforced() {
     run(&model_, &tools);
     assert!(returned(&model_).contains(r#""abcde\n[truncated]""#));
     assert_eq!(ToolResult::ok("").status, Status::Ok);
+}
+
+#[test]
+fn the_model_ends_the_conversation_without_another_request() {
+    let (tools, runs) = setup();
+    let mut goodbye = calls(END_CONVERSATION, "{}");
+    goodbye.text = Some("bye".into());
+    let controller = run(&model(vec![goodbye]), &tools);
+    assert_eq!(controller.state(), State::Answer);
+    assert_eq!(controller.message(), "bye");
+    assert_eq!(runs.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        run(&model(vec![calls(END_CONVERSATION, "{}")]), &tools).state(),
+        State::Done
+    );
+}
+
+#[test]
+fn ending_beside_another_call_runs_it_and_then_closes() {
+    let (tools, runs) = setup();
+    let mut both = calls("echo", r#"{"text":"hi"}"#);
+    both.calls.push(ToolCall {
+        id: "c2".into(),
+        name: END_CONVERSATION.into(),
+        arguments: "{}".into(),
+    });
+    let model = model(vec![both, says("done")]);
+    assert_eq!(run(&model, &tools).state(), State::Answer);
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+    // Both calls were answered.
+    let answered = model
+        .seen
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|m| matches!(m, Message::ToolResult { .. }))
+        .count();
+    assert_eq!(answered, 2);
 }

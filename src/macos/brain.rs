@@ -74,6 +74,18 @@ impl Brain {
         }
     }
 
+    /// Continues the conversation with what the user said next.
+    pub fn follow_up(&mut self, session: SessionId, transcript: String) {
+        let Some(live) = self.live.clone() else {
+            return;
+        };
+        self.spawn(session, async move {
+            let mut conversation = live.conversation.lock().await;
+            conversation.say(transcript);
+            conversation.next(live.client.as_ref(), &live.tools).await
+        });
+    }
+
     /// Returns tool results to the model and waits for its next turn.
     pub fn advance(&mut self, session: SessionId, results: Vec<StepResult>) {
         let Some(live) = self.live.clone() else {

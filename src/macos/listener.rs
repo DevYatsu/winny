@@ -10,7 +10,10 @@ use objc2::AnyThread;
 use objc2::rc::Retained;
 use objc2::runtime::Bool;
 use objc2_avf_audio::{AVAudioApplication, AVAudioEngine, AVAudioPCMBuffer, AVAudioTime};
-use objc2_foundation::{NSError, NSLocale, NSString, NSTimer};
+use objc2_foundation::{
+    NSArray, NSDictionary, NSError, NSLocale, NSNumber, NSString, NSTimer, NSUserDefaults,
+    ns_string,
+};
 use objc2_speech::{
     SFSpeechAudioBufferRecognitionRequest, SFSpeechRecognitionResult, SFSpeechRecognitionTask,
     SFSpeechRecognizer, SFSpeechRecognizerAuthorizationStatus,
@@ -22,6 +25,7 @@ use super::log::log;
 use super::sound;
 use crate::core::chime::{self, Chime};
 use crate::core::endpoint::{Endpointer, Verdict};
+use crate::core::languages;
 use crate::core::level;
 use crate::core::session::{Input, SessionEvent, SessionId};
 
@@ -155,26 +159,86 @@ fn fail(session: SessionId, message: String) {
 
 /// The languages this Mac can recognize without a server, as tags and names
 /// in the user's language, sorted by name.
-pub fn on_device_languages() -> Vec<(String, String)> {
+/// The user's speech languages: those of the system and of dictation, mapped
+/// to ones the recognizer knows, downloaded ones first.
+pub fn on_device_languages() -> Vec<Language> {
     let current = NSLocale::currentLocale();
-    // SAFETY: plain initializer and property reads.
-    let mut languages: Vec<(String, String)> = unsafe { SFSpeechRecognizer::supportedLocales() }
+    // SAFETY: a class property read.
+    let supported: Vec<String> = unsafe { SFSpeechRecognizer::supportedLocales() }
         .iter()
-        .filter(|locale| {
-            // SAFETY: as above.
-            unsafe {
-                SFSpeechRecognizer::initWithLocale(SFSpeechRecognizer::alloc(), locale)
-                    .is_some_and(|r| r.supportsOnDeviceRecognition())
-            }
-        })
-        .map(|locale| {
-            let tag = locale.localeIdentifier();
-            let name = current.localizedStringForLocaleIdentifier(&tag).to_string();
-            (tag.to_string(), name)
-        })
+        .map(|locale| locale.localeIdentifier().to_string())
         .collect();
-    languages.sort_by(|a, b| a.1.cmp(&b.1));
-    languages
+    let mut user: Vec<String> = NSLocale::preferredLanguages()
+        .iter()
+        .map(|tag| tag.to_string())
+        .collect();
+    user.extend(strings_in(
+        DICTATION_PREFS,
+        "DictationIMPreferredLanguageIdentifiers",
+    ));
+    languages::offer(&user, &supported, &downloaded())
+        .into_iter()
+        .map(|offer| Language {
+            name: current
+                .localizedStringForLocaleIdentifier(&NSString::from_str(&offer.tag))
+                .to_string(),
+            tag: offer.tag,
+            ready: offer.ready,
+        })
+        .collect()
+}
+
+/// A speech language as the settings window lists it.
+pub struct Language {
+    pub tag: String,
+    /// Its name in the user's own language, such as "German (Germany)".
+    pub name: String,
+    /// Downloaded, so winny can listen in it now.
+    pub ready: bool,
+}
+
+const DICTATION_PREFS: &str = "com.apple.speech.recognition.AppleSpeechRecognition.prefs";
+
+/// The languages whose dictation model is downloaded, as System Settings ›
+/// Keyboard › Dictation records them: `{"de-DE": {"Installed": 1}, ...}`.
+fn downloaded() -> Vec<String> {
+    let defaults = NSUserDefaults::standardUserDefaults();
+    let Some(domain) = defaults.persistentDomainForName(ns_string!("com.apple.assistant.support"))
+    else {
+        return Vec::new();
+    };
+    let Some(status) = domain
+        .objectForKey(ns_string!("Offline Dictation Status"))
+        .and_then(|value| value.downcast::<NSDictionary>().ok())
+    else {
+        return Vec::new();
+    };
+    let installed = ns_string!("Installed");
+    status
+        .allKeys()
+        .iter()
+        .filter_map(|key| {
+            let key = key.downcast::<NSString>().ok()?;
+            let entry = status.objectForKey(&key)?.downcast::<NSDictionary>().ok()?;
+            let flag = entry.objectForKey(installed)?.downcast::<NSNumber>().ok()?;
+            flag.boolValue().then(|| key.to_string())
+        })
+        .collect()
+}
+
+/// The strings of an array kept under `key` in another app's preferences.
+fn strings_in(domain: &str, key: &str) -> Vec<String> {
+    NSUserDefaults::standardUserDefaults()
+        .persistentDomainForName(&NSString::from_str(domain))
+        .and_then(|domain| domain.objectForKey(&NSString::from_str(key)))
+        .and_then(|value| value.downcast::<NSArray>().ok())
+        .map(|list| {
+            list.iter()
+                .filter_map(|item| item.downcast::<NSString>().ok())
+                .map(|tag| tag.to_string())
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// A recognizer that is guaranteed to work without sending audio anywhere.

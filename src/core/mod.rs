@@ -5,6 +5,7 @@ pub mod chime;
 pub mod config;
 pub mod endpoint;
 pub mod highlight;
+pub mod languages;
 pub mod level;
 pub mod llm;
 pub mod markdown;

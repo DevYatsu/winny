@@ -49,3 +49,15 @@ Limitation: only text is restored. An image or file on the clipboard is lost whe
 
 - [ ] "Pause Spotify" and "next song" work after allowing Automation.
 - [ ] Without Spotify installed, or with Automation denied, winny explains the problem.
+
+## #18 Answer bubble
+
+The layout, including long text starting at the top, was checked with an off-screen render in light appearance.
+
+- [ ] A spoken question shows the answer in the bubble.
+- [ ] Showing the bubble and clicking Copy or Close keeps focus in your app.
+- [ ] Esc closes it. Option+A closes it and starts a new session.
+- [ ] A long answer scrolls.
+- [ ] It stays readable in light and dark mode over any background.
+- [ ] Reduce Transparency gives a solid background.
+- [ ] VoiceOver reads the buttons.

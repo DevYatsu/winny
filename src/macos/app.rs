@@ -16,8 +16,11 @@ use super::hotkeys::Hotkeys;
 use super::listener::Listener;
 use super::log::log;
 use super::render::MacRenderer;
-use crate::core::session::{Effect, Input, SessionController, SessionEvent, SessionId, State};
-use crate::core::view::{Renderer, ViewModel};
+use crate::adapters::tools::clipboard::{SystemClipboard, TextClipboard};
+use crate::core::session::{
+    Effect, Input, SessionController, SessionEvent, SessionId, State, UserEvent,
+};
+use crate::core::view::{Renderer, UiAction, ViewModel};
 
 const DONE_SECONDS: f64 = 1.4;
 const ERROR_SECONDS: f64 = 12.0;
@@ -59,8 +62,8 @@ impl App {
         let after = self.controller.state();
         if before != after {
             log!("{before:?} -> {after:?}");
-            // Until the bubble exists, the log is where replies appear.
-            if matches!(after, State::Answer | State::Error) {
+            // Replies are private, so only failures are logged.
+            if after == State::Error {
                 log!("{}", self.controller.message());
             }
         }
@@ -82,6 +85,17 @@ impl App {
             }
             Effect::ContinueModel(session, results) => self.brain.advance(session, results),
         }
+    }
+}
+
+fn on_ui_action(action: UiAction) {
+    match action {
+        UiAction::Copy(text) => {
+            if let Err(e) = SystemClipboard.write(&text) {
+                log!("could not copy: {e}");
+            }
+        }
+        UiAction::Close => post(Input::User(UserEvent::Close)),
     }
 }
 
@@ -112,7 +126,7 @@ pub fn run() {
     APP.with(|slot| {
         *slot.borrow_mut() = Some(App {
             controller: SessionController::new(),
-            renderer: MacRenderer::new(mtm),
+            renderer: MacRenderer::new(mtm, on_ui_action),
             hotkeys: Hotkeys::new(Hotkeys::default_activation()),
             listener: Listener::default(),
             brain,

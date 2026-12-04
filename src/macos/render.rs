@@ -8,16 +8,20 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 
+use super::button::ActionButton;
 use super::glass;
 use super::panel::FloatingPanel;
+use super::sheet;
 use crate::core::level;
-use crate::core::view::{Hud, Icon, Renderer, ViewModel};
+use crate::core::view::{Hud, Icon, Renderer, Sheet, UiAction, ViewModel};
 
 const HUD_SIZE: f64 = 72.0;
 const HUD_RADIUS: f64 = 22.0;
 const ICON_POINTS: f64 = 30.0;
 const PADDING: f64 = 14.0;
 const SPINNER_SIZE: f64 = 32.0;
+/// Space between the HUD and the sheet.
+const GAP: f64 = 8.0;
 
 pub struct MacRenderer {
     mtm: MainThreadMarker,
@@ -25,15 +29,36 @@ pub struct MacRenderer {
     shown: ViewModel,
     /// The icon on screen, kept to update it without rebuilding the panel.
     icon: Option<Retained<NSImageView>>,
+    sheet: FloatingPanel,
+    /// Keeps the sheet's button targets alive while it is on screen.
+    buttons: Vec<ActionButton>,
+    on_action: fn(UiAction),
 }
 
 impl MacRenderer {
-    pub fn new(mtm: MainThreadMarker) -> Self {
+    pub fn new(mtm: MainThreadMarker, on_action: fn(UiAction)) -> Self {
         Self {
             mtm,
             hud: FloatingPanel::new(mtm),
             shown: ViewModel::default(),
             icon: None,
+            sheet: FloatingPanel::new(mtm),
+            buttons: Vec::new(),
+            on_action,
+        }
+    }
+
+    fn render_sheet(&mut self, sheet: Option<&Sheet>) {
+        match sheet {
+            Some(sheet) => {
+                let (content, buttons) = sheet::view(self.mtm, sheet, self.on_action);
+                self.sheet.show(&content, HUD_SIZE + GAP);
+                self.buttons = buttons;
+            }
+            None => {
+                self.sheet.hide();
+                self.buttons.clear();
+            }
         }
     }
 
@@ -74,6 +99,7 @@ impl Renderer for MacRenderer {
         }
         match (&view.hud, &self.shown.hud, &self.icon) {
             // The microphone level changes often: swap only the image.
+            (new, old, _) if new == old => {}
             (Some(new), Some(old), Some(icon))
                 if new.caption == old.caption
                     && matches!(new.icon, Icon::Speaker { .. })
@@ -94,6 +120,9 @@ impl Renderer for MacRenderer {
                 self.hud.hide();
             }
         }
+        if view.sheet != self.shown.sheet {
+            self.render_sheet(view.sheet.as_ref());
+        }
         self.shown = view.clone();
     }
 }
@@ -109,6 +138,7 @@ fn symbol_for(icon: Icon, reduce_motion: bool) -> (&'static str, f64) {
             f64::from(arcs) / f64::from(level::ARCS),
         ),
         Icon::Waiting => ("ellipsis", 1.0),
+        Icon::Reply => ("text.bubble", 1.0),
         Icon::Check => ("checkmark", 1.0),
         Icon::Warning => ("exclamationmark.triangle.fill", 1.0),
     }

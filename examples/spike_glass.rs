@@ -19,7 +19,7 @@ fn main() {
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
 
-    let renderer = RefCell::new(MacRenderer::new(mtm));
+    let renderer = RefCell::new(MacRenderer::new(mtm, |_| {}));
     let odd = Cell::new(false);
     let draw = move || {
         // Alternating the caption forces a redraw, which picks up new settings.
@@ -31,6 +31,7 @@ fn main() {
                 caption: Some(format!("Liquid Glass from Rust{dot}")),
                 accessibility_label: "winny".into(),
             }),
+            sheet: None,
         });
     };
     draw();

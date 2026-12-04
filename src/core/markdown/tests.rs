@@ -5,7 +5,7 @@ fn flat(blocks: &[Block]) -> String {
         .iter()
         .map(|b| match b {
             Block::Text(spans) => spans.iter().map(|s| s.text.as_str()).collect(),
-            Block::Code { language, text } => format!("[{language}]{text}[/]"),
+            Block::Code { language, text, .. } => format!("[{language}]{text}[/]"),
         })
         .collect::<Vec<_>>()
         .join("|")

@@ -37,6 +37,7 @@ fn ask(endpoint: String) -> Result<ModelTurn, LlmError> {
         .build()
         .unwrap();
     runtime.block_on(client.complete(Request {
+        on_text: None,
         system: "s",
         messages: &[Message::User("hi".into())],
         tools: &[],
@@ -103,6 +104,7 @@ fn the_request_carries_history_and_tools() {
     let body = body(
         "m",
         &Request {
+            on_text: None,
             system: "s",
             messages: &messages,
             tools: &tools,
@@ -140,6 +142,7 @@ fn dropping_the_request_closes_the_connection() {
         .unwrap();
     runtime.block_on(async {
         let request = client.complete(Request {
+            on_text: None,
             system: "s",
             messages: &[],
             tools: &[],
@@ -154,4 +157,37 @@ fn dropping_the_request_closes_the_connection() {
         tokio::time::sleep(Duration::from_millis(200)).await;
     });
     assert!(server.join().unwrap(), "the connection stayed open");
+}
+
+#[test]
+fn a_streamed_reply_rebuilds_text_and_tool_calls() {
+    let seen = std::sync::Mutex::new(String::new());
+    let sink = |piece: &str| seen.lock().unwrap().push_str(piece);
+    let mut whole = Assembly::default();
+    for event in [
+        r#"{"choices":[{"delta":{"role":"assistant","reasoning":"thin"}}]}"#,
+        r#"{"choices":[{"delta":{"content":"Hel","reasoning":"king"}}]}"#,
+        r#"{"choices":[{"delta":{"content":"lo"}}]}"#,
+        r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"open_app","arguments":"{\"na"}}]}}]}"#,
+        r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"me\":\"Notes\"}"}}]}}]}"#,
+    ] {
+        whole
+            .add(&serde_json::from_str(event).unwrap(), &sink)
+            .unwrap();
+    }
+    let turn = parse(&whole.finish().unwrap()).unwrap();
+    assert_eq!(*seen.lock().unwrap(), "Hello");
+    assert_eq!(turn.text.as_deref(), Some("Hello"));
+    assert_eq!(turn.calls[0].name, "open_app");
+    assert_eq!(turn.calls[0].arguments, r#"{"name":"Notes"}"#);
+    assert_eq!(turn.replay["reasoning"], "thinking");
+    assert_eq!(Assembly::default().finish(), None);
+    let failed = whole_error(r#"{"error":{"message":"overloaded"}}"#);
+    assert!(failed.contains("overloaded"));
+}
+
+fn whole_error(event: &str) -> String {
+    Assembly::default()
+        .add(&serde_json::from_str(event).unwrap(), &|_: &str| {})
+        .unwrap_err()
 }

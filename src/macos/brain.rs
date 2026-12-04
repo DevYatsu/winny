@@ -3,6 +3,10 @@
 //! The main thread stays free to draw and to react to Esc.
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// How often streamed text is drawn.
+const REDRAW: Duration = Duration::from_millis(50);
 
 use tokio::runtime::{Builder, Handle};
 use tokio::sync::Mutex;
@@ -82,7 +86,10 @@ impl Brain {
         self.spawn(session, async move {
             let mut conversation = live.conversation.lock().await;
             conversation.say(transcript);
-            conversation.next(live.client.as_ref(), &live.tools).await
+            let sink = streaming(session);
+            conversation
+                .next_streaming(live.client.as_ref(), &live.tools, Some(&sink))
+                .await
         });
     }
 
@@ -94,7 +101,10 @@ impl Brain {
         self.spawn(session, async move {
             let mut conversation = live.conversation.lock().await;
             conversation.record(&results);
-            conversation.next(live.client.as_ref(), &live.tools).await
+            let sink = streaming(session);
+            conversation
+                .next_streaming(live.client.as_ref(), &live.tools, Some(&sink))
+                .await
         });
     }
 
@@ -128,5 +138,26 @@ impl Brain {
             task.abort();
         }
         self.live = None;
+    }
+}
+
+/// Sends the text written so far to the main thread, at most once per
+/// `REDRAW`: drawing every piece would redraw the bubble for each word. The
+/// whole reply follows when the model finishes, so a skipped piece is never
+/// lost.
+fn streaming(session: SessionId) -> impl Fn(&str) + Send + Sync {
+    let last = std::sync::Mutex::new(None::<Instant>);
+    move |text: &str| {
+        let Ok(mut last) = last.lock() else {
+            return;
+        };
+        if last.is_some_and(|at| at.elapsed() < REDRAW) {
+            return;
+        }
+        *last = Some(Instant::now());
+        app::post(Input::Session(
+            session,
+            SessionEvent::ModelText(text.to_owned()),
+        ));
     }
 }

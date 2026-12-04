@@ -286,21 +286,10 @@ fn failure_row() {
 }
 
 #[test]
-fn close_and_timer_row() {
+fn timer_row() {
     for from in ALL {
         let closes = matches!(from, State::Answer | State::Done | State::Error);
         let to = if closes { State::Idle } else { from };
-
-        let mut c = in_state(from);
-        user(&mut c, UserEvent::Close);
-        // The reply on screen during a follow-up can be closed too.
-        let after_close = if from == State::FollowUp {
-            State::Idle
-        } else {
-            to
-        };
-        assert_eq!(c.state(), after_close, "close in {from:?}");
-
         let mut c = in_state(from);
         session(&mut c, SessionEvent::DisplayTimerElapsed);
         assert_eq!(c.state(), to, "timer in {from:?}");

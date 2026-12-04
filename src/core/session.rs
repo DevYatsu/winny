@@ -8,7 +8,7 @@
 use std::collections::VecDeque;
 
 use super::chime::Chime;
-use super::presentation::Presentation;
+use super::presentation::{self, Presentation};
 use super::reveal::reveal;
 use super::settings::is_settings_request;
 use super::tool::{Risk, ToolResult};
@@ -74,7 +74,6 @@ pub enum UserEvent {
     Escape,
     Accept(StepId),
     Reject(StepId),
-    Close,
     /// A suggested answer was clicked.
     Say(String),
     /// Stop listening, but keep the reply and the conversation.
@@ -112,6 +111,8 @@ pub enum SessionEvent {
     Transcript(String),
     SilenceAfterSpeech,
     NoSpeechTimeout,
+    /// The text the model has written so far in the pending request.
+    ModelText(String),
     /// A reply that leaves the conversation open. It may be empty.
     ModelReply(Reply),
     /// The last reply: the conversation is over.
@@ -169,6 +170,8 @@ struct Session {
     /// read before the next approval.
     last_output: Option<(Step, ToolResult)>,
     message: String,
+    /// The reply as it streams in, shown while the model writes.
+    streamed: String,
     /// How the model presents the message on screen.
     look: Presentation,
     /// The model has not ended the conversation.
@@ -226,6 +229,14 @@ impl SessionController {
         &self.session.message
     }
 
+    /// What the model has written so far, while it is still writing.
+    pub fn streamed(&self) -> &str {
+        match self.state {
+            State::Thinking => &self.session.streamed,
+            _ => "",
+        }
+    }
+
     pub fn look(&self) -> &Presentation {
         &self.session.look
     }
@@ -281,7 +292,7 @@ impl SessionController {
             (UserEvent::Hotkey, Thinking | AwaitingApproval | Executing) => {}
 
             (UserEvent::Escape, Idle) => {}
-            (UserEvent::Escape, Listening) | (UserEvent::Escape | UserEvent::Close, FollowUp) => {
+            (UserEvent::Escape, Listening | FollowUp) => {
                 fx.push(Effect::StopListening);
                 self.end(fx);
             }
@@ -290,7 +301,7 @@ impl SessionController {
                 fx.push(Effect::Cancel(SessionId(self.session.id)));
                 self.end(fx);
             }
-            (UserEvent::Escape | UserEvent::Close, Answer | Done | Error) => self.end(fx),
+            (UserEvent::Escape, Answer | Done | Error) => self.end(fx),
 
             (UserEvent::Say(text), FollowUp) => {
                 fx.push(Effect::StopListening);
@@ -308,11 +319,7 @@ impl SessionController {
                 self.reject(fx);
             }
             (
-                UserEvent::Accept(_)
-                | UserEvent::Reject(_)
-                | UserEvent::Say(_)
-                | UserEvent::Mute
-                | UserEvent::Close,
+                UserEvent::Accept(_) | UserEvent::Reject(_) | UserEvent::Say(_) | UserEvent::Mute,
                 _,
             ) => {}
         }
@@ -327,6 +334,7 @@ impl SessionController {
             }
             (SessionEvent::SilenceAfterSpeech, FollowUp) => self.send_follow_up(fx),
             (SessionEvent::NoSpeechTimeout, FollowUp) => self.stop_waiting(fx),
+            (SessionEvent::ModelText(text), Thinking) => self.session.streamed = text,
             (SessionEvent::ModelReply(reply), Thinking) => {
                 self.session.open = true;
                 self.session.message = reply.text;
@@ -344,8 +352,13 @@ impl SessionController {
                 self.end(fx);
             }
             (SessionEvent::ModelAnswer(reply), Thinking) => {
+                // A finished conversation gets out of the way once read.
+                let dismiss = reply
+                    .look
+                    .dismiss_after
+                    .or_else(|| presentation::reading_time(&reply.text));
                 self.finish(Answer, reply.text, fx);
-                if let Some(seconds) = reply.look.dismiss_after {
+                if let Some(seconds) = dismiss {
                     fx.push(Effect::DismissAfter(SessionId(self.session.id), seconds));
                 }
                 self.session.look = reply.look;
@@ -395,7 +408,7 @@ impl SessionController {
             fx.push(Effect::OpenSettings);
             self.end(fx);
         } else {
-            self.state = State::Thinking;
+            self.think();
             fx.push(Effect::AskModel(SessionId(self.session.id), text));
         }
     }
@@ -417,7 +430,7 @@ impl SessionController {
     }
 
     fn say(&mut self, text: String, fx: &mut Vec<Effect>) {
-        self.state = State::Thinking;
+        self.think();
         fx.push(Effect::FollowUp(SessionId(self.session.id), text));
     }
 
@@ -496,7 +509,7 @@ impl SessionController {
             }
             None => {
                 self.session.current = None;
-                self.state = State::Thinking;
+                self.think();
                 // The results stay readable until the next plan replaces them.
                 fx.push(Effect::ContinueModel(
                     SessionId(self.session.id),
@@ -547,6 +560,12 @@ impl SessionController {
         );
         // The skipped calls have no results, so the model cannot be asked again.
         self.finish(State::Answer, report, fx);
+    }
+
+    /// Waits for the model, with nothing of its next reply written yet.
+    fn think(&mut self) {
+        self.state = State::Thinking;
+        self.session.streamed.clear();
     }
 
     fn is_current(&self, id: StepId) -> bool {

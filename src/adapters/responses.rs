@@ -9,7 +9,9 @@ use serde_json::{Value, json};
 
 use super::http;
 use crate::core::config::Config;
-use crate::core::llm::{BoxFuture, LlmClient, LlmError, Message, ModelTurn, Request, ToolCall};
+use crate::core::llm::{
+    BoxFuture, LlmClient, LlmError, Message, ModelTurn, Request, TextSink, ToolCall,
+};
 
 pub struct ResponsesClient {
     http: reqwest::Client,
@@ -26,15 +28,38 @@ impl ResponsesClient {
 
     async fn send(&self, request: Request<'_>) -> Result<ModelTurn, LlmError> {
         let url = format!("{}/responses", self.config.endpoint.trim_end_matches('/'));
-        let mut call = self
-            .http
-            .post(url)
-            .json(&body(&self.config.model, &request));
         let key = &self.config.api_key;
-        if !key.is_empty() {
-            call = call.bearer_auth(key.expose());
-        }
-        let text = http::send(call, key).await?;
+        let call = |stream: bool| {
+            let mut body = body(&self.config.model, &request);
+            if stream {
+                body["stream"] = json!(true);
+            }
+            let call = self.http.post(&url).json(&body);
+            if key.is_empty() {
+                call
+            } else {
+                call.bearer_auth(key.expose())
+            }
+        };
+        let streamed = match request.on_text {
+            None => None,
+            Some(on_text) => {
+                let mut last = None;
+                let streamed = http::stream(call(true), key, &mut |event| {
+                    final_response(event, on_text, &mut last)
+                })
+                .await?;
+                match streamed {
+                    http::Streamed::Whole(text) => Some(text),
+                    http::Streamed::Events => last,
+                }
+            }
+        };
+        // A stream that never delivered the final response is asked again, whole.
+        let text = match streamed {
+            Some(text) => text,
+            None => http::send(call(false), key).await?,
+        };
         parse(&text).map_err(|e| LlmError(key.redact(&e)))
     }
 }
@@ -81,6 +106,30 @@ fn body(model: &str, request: &Request<'_>) -> Value {
             .collect();
     }
     body
+}
+
+/// Reports text deltas, and keeps the response the stream ends with: it is
+/// the same object a request without streaming returns.
+fn final_response(
+    event: Value,
+    on_text: TextSink<'_>,
+    last: &mut Option<String>,
+) -> Result<(), String> {
+    match event["type"].as_str().unwrap_or_default() {
+        "response.output_text.delta" => on_text(event["delta"].as_str().unwrap_or_default()),
+        "response.completed" | "response.incomplete" | "response.failed" => {
+            *last = Some(event["response"].to_string());
+        }
+        "error" => {
+            let message = event["message"]
+                .as_str()
+                .or_else(|| event["error"]["message"].as_str())
+                .unwrap_or("unknown error");
+            return Err(format!("The model request failed: {message}"));
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 fn parse(text: &str) -> Result<ModelTurn, String> {

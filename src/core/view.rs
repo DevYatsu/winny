@@ -3,7 +3,8 @@
 //! The main loop builds a [`ViewModel`] and hands it to a [`Renderer`]. A
 //! renderer draws only what the view model describes.
 
-use super::presentation::{Choice, Presentation, Tone, Width};
+use super::markdown::{self, Block};
+use super::presentation::{Choice, Design, Presentation, Tone, Width, with_code_buttons};
 use super::reveal::reveal;
 use super::session::{SessionController, State, Step, StepId};
 
@@ -39,7 +40,6 @@ pub enum UiAction {
     Speak(String),
     /// Answer with exactly this.
     Say(String),
-    Close,
     Accept(StepId),
     Reject(StepId),
 }
@@ -64,6 +64,25 @@ pub enum Format {
     Exact,
 }
 
+/// The conversation is waiting for the user to speak.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Turn {
+    /// The microphone is open for the reply.
+    Listening,
+    /// The microphone closed, but the hotkey resumes the conversation.
+    Paused,
+}
+
+impl Turn {
+    /// Said in words, so the cue never relies on color or motion alone.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Listening => "Listening for your reply",
+            Self::Paused => "Your turn · hotkey to reply",
+        }
+    }
+}
+
 /// The panel that replaces the HUD when there is something to read: an
 /// optional heading, scrollable text and buttons.
 #[derive(Clone, Debug, PartialEq)]
@@ -78,6 +97,11 @@ pub struct Sheet {
     /// Buttons placed under a code block of the body, by the block's index.
     pub code_buttons: Vec<(usize, Button)>,
     pub buttons: Vec<Button>,
+    /// Set while the model waits for the user to go on.
+    pub turn: Option<Turn>,
+    pub design: Design,
+    /// The first line, taken out of the body to be shown large.
+    pub lead: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -121,6 +145,18 @@ impl ViewModel {
             )
         };
         let sheet = match controller.state() {
+            // The reply fills in as the model writes it. Its buttons wait for
+            // the whole reply: half a code block is nothing to copy.
+            State::Thinking if !controller.streamed().trim().is_empty() => {
+                let mut sheet = bubble(
+                    controller.streamed(),
+                    Format::Markdown,
+                    &Presentation::default(),
+                    Shown::default(),
+                );
+                sheet.code_buttons.clear();
+                Some(sheet)
+            }
             // The open microphone is said in words: the reply covers the HUD.
             State::FollowUp if !controller.message().is_empty() => Some(reply(true)),
             State::Answer => Some(reply(false)),
@@ -186,6 +222,9 @@ fn card(controller: &SessionController, step: &Step) -> Sheet {
                 UiAction::Accept(step.id),
             ),
         ],
+        turn: None,
+        design: Design::Standard,
+        lead: None,
     }
 }
 
@@ -204,21 +243,20 @@ struct Shown {
     can_reply: bool,
 }
 
-/// A message to read. Close is always last, whatever the model chose.
+/// A message to read. Esc closes it, so it has no buttons unless something in
+/// it is worth acting on.
 fn bubble(text: &str, format: Format, look: &Presentation, shown: Shown) -> Sheet {
-    let default = [Choice::CopyReply];
     let mut footer = Vec::new();
     let mut code_buttons = Vec::new();
-    for choice in look.buttons.as_deref().unwrap_or(&default) {
+    let choices = match format {
+        Format::Markdown => with_code_buttons(look.buttons.as_deref(), text),
+        Format::Plain | Format::Exact => Vec::new(),
+    };
+    for choice in &choices {
         match choice {
-            Choice::CopyReply => footer.push(button(
-                "Copy",
-                "Copy this text",
-                UiAction::Copy(text.into()),
-            )),
             Choice::CopyCode { block, code } => code_buttons.push((
                 *block,
-                button("Copy code", "Copy this code", UiAction::Copy(code.clone())),
+                button("Copy", "Copy this code", UiAction::Copy(code.clone())),
             )),
             Choice::CopyText { label, text } => footer.push(button(
                 format!("Copy {label}").trim(),
@@ -248,31 +286,101 @@ fn bubble(text: &str, format: Format, look: &Presentation, shown: Shown) -> Shee
             )),
         }
     }
-    footer.push(button("Close", "Close this message", UiAction::Close));
-    let mark = match look.tone {
-        Tone::Neutral => "",
-        Tone::Success => "✓ ",
-        Tone::Warning => "▲ ",
-        Tone::Failure => "✕ ",
+    let mark = match (look.design, look.tone) {
+        // A banner draws its tone as a symbol.
+        (Design::Banner, _) | (_, Tone::Neutral) => "",
+        (_, Tone::Success) => "✓ ",
+        (_, Tone::Warning) => "▲ ",
+        (_, Tone::Failure) => "✕ ",
     };
-    let title = look.title.as_deref().unwrap_or_default();
-    // The open microphone is always said, whatever the model titled the reply.
-    let heading = match (shown.listening, title) {
-        (true, "") => "Listening… reply, or press Esc".to_owned(),
-        (true, title) => format!("{mark}{title} · listening…"),
-        (false, "") => mark.trim().to_owned(),
-        (false, title) => format!("{mark}{title}"),
+    let heading = match look.title.as_deref() {
+        Some(title) => format!("{mark}{title}"),
+        None => mark.trim().to_owned(),
+    };
+    // Whose turn it is is always said, whatever the model chose.
+    let turn = if shown.listening {
+        Some(Turn::Listening)
+    } else if shown.can_reply {
+        Some(Turn::Paused)
+    } else {
+        None
+    };
+    let (design, lead, body) = match format {
+        Format::Markdown => lay_out(look.design, text),
+        Format::Plain | Format::Exact => (Design::Standard, None, text.to_owned()),
+    };
+    let width = match (format, look.width) {
+        (Format::Markdown, Width::Regular) if needs_room(&body) => Width::Wide,
+        (_, width) => width,
     };
     Sheet {
         heading,
         context: None,
-        body: text.into(),
+        body,
         format,
         tone: look.tone,
-        width: look.width,
+        width,
         code_buttons,
         buttons: footer,
+        turn,
+        design,
+        lead,
     }
+}
+
+/// Code lines and table rows longer than this would wrap in a regular panel.
+const ROOMY_LINE: usize = 32;
+
+/// Whether the text has code or a table too wide for a regular panel, so the
+/// panel widens before it wraps them.
+fn needs_room(text: &str) -> bool {
+    markdown::parse(text).iter().any(|block| match block {
+        Block::Code { text, table, .. } => {
+            *table || text.lines().any(|line| line.chars().count() > ROOMY_LINE)
+        }
+        Block::Text(_) => false,
+    })
+}
+
+/// Longest value a figure shows big; longer ones read better as a headline.
+const MAX_FIGURE: usize = 24;
+const MAX_HEADLINE: usize = 120;
+
+/// Splits off the lead a design shows large. A design that does not fit its
+/// text falls back to one that does, and no text is ever dropped.
+fn lay_out(design: Design, text: &str) -> (Design, Option<String>, String) {
+    let standard = (Design::Standard, None, text.to_owned());
+    if !matches!(design, Design::Headline | Design::Figure) {
+        return (design, None, text.to_owned());
+    }
+    let trimmed = text.trim_start();
+    let (first, rest) = trimmed.split_once('\n').unwrap_or((trimmed, ""));
+    // Only a line of prose can be a lead: not code, a table or a list.
+    let lead = match markdown::parse(first).as_slice() {
+        [Block::Text(spans)]
+            if !["- ", "* ", "+ ", "|", "#", ">"]
+                .iter()
+                .any(|m| first.starts_with(m)) =>
+        {
+            spans
+                .iter()
+                .map(|span| span.text.as_str())
+                .collect::<String>()
+                .trim()
+                .to_owned()
+        }
+        _ => return standard,
+    };
+    let length = lead.chars().count();
+    let design = match design {
+        Design::Figure if length <= MAX_FIGURE => Design::Figure,
+        _ if length <= MAX_HEADLINE => Design::Headline,
+        _ => return standard,
+    };
+    if lead.is_empty() {
+        return standard;
+    }
+    (design, Some(lead), rest.trim_start_matches('\n').to_owned())
 }
 
 /// UI port. Each operating system provides one implementation.
@@ -316,9 +424,110 @@ mod tests {
                 (sheet.heading.as_str(), sheet.body.as_str()),
                 (heading, "text")
             );
-            let labels: Vec<_> = sheet.buttons.iter().map(|b| b.label.as_str()).collect();
-            assert_eq!(labels, ["Copy", "Close"]);
+            assert!(sheet.buttons.is_empty());
+            assert_eq!(sheet.turn, None);
         }
+    }
+
+    /// A controller showing `text` in an open conversation, listening or not.
+    fn open_reply(text: &str, listen: bool) -> SessionController {
+        let mut c = SessionController::new();
+        c.handle(Input::User(UserEvent::Hotkey));
+        let id = c.session_id().unwrap();
+        c.handle(Input::Session(id, SessionEvent::Transcript("q".into())));
+        c.handle(Input::User(UserEvent::Hotkey));
+        let look = Presentation {
+            listen,
+            ..Presentation::default()
+        };
+        c.handle(Input::Session(
+            id,
+            SessionEvent::ModelReply(crate::core::session::Reply {
+                text: text.into(),
+                look,
+            }),
+        ));
+        c
+    }
+
+    #[test]
+    fn code_gets_a_copy_button_and_nothing_else() {
+        let sheet = ViewModel::of(&open_reply("Run:\n\n```sh\nls\n```", true))
+            .sheet
+            .unwrap();
+        assert!(sheet.buttons.is_empty());
+        let labels: Vec<_> = sheet
+            .code_buttons
+            .iter()
+            .map(|(_, b)| b.label.as_str())
+            .collect();
+        assert_eq!(labels, ["Copy"]);
+    }
+
+    #[test]
+    fn wide_code_and_tables_widen_the_panel() {
+        assert!(needs_room("| a | b |\n|---|---|\n| 1 | 2 |"));
+        assert!(needs_room(&format!("```\n{}\n```", "x".repeat(60))));
+        assert!(!needs_room("```\nls -l\n```"));
+        assert!(!needs_room(&"word ".repeat(80)));
+    }
+
+    #[test]
+    fn designs_take_a_lead_only_when_it_fits() {
+        assert_eq!(
+            lay_out(Design::Figure, "**21 °C**\nSunny in Paris."),
+            (
+                Design::Figure,
+                Some("21 °C".into()),
+                "Sunny in Paris.".into()
+            )
+        );
+        let long = "The meeting moved to Thursday at three in the afternoon.";
+        assert_eq!(lay_out(Design::Figure, long).0, Design::Headline);
+        let code = "```sh\nls\n```";
+        assert_eq!(
+            lay_out(Design::Headline, code),
+            (Design::Standard, None, code.into())
+        );
+        assert_eq!(lay_out(Design::Figure, "- a\n- b").0, Design::Standard);
+        assert_eq!(
+            lay_out(Design::Quote, "x"),
+            (Design::Quote, None, "x".into())
+        );
+    }
+
+    #[test]
+    fn a_reply_shows_while_it_is_written() {
+        let mut c = SessionController::new();
+        c.handle(Input::User(UserEvent::Hotkey));
+        let id = c.session_id().unwrap();
+        c.handle(Input::Session(id, SessionEvent::Transcript("q".into())));
+        c.handle(Input::User(UserEvent::Hotkey));
+        assert_eq!(ViewModel::of(&c).sheet, None);
+        c.handle(Input::Session(
+            id,
+            SessionEvent::ModelText("Run:\n```\nls".into()),
+        ));
+        let sheet = ViewModel::of(&c).sheet.unwrap();
+        assert_eq!(sheet.body, "Run:\n```\nls");
+        assert!(sheet.code_buttons.is_empty());
+        c.handle(Input::Session(
+            id,
+            SessionEvent::ModelAnswer("Done.".into()),
+        ));
+        assert_eq!(ViewModel::of(&c).sheet.unwrap().body, "Done.");
+    }
+
+    #[test]
+    fn an_open_conversation_says_it_waits_for_the_user() {
+        let listening = ViewModel::of(&open_reply("Which one?", true))
+            .sheet
+            .unwrap();
+        assert_eq!(listening.turn, Some(Turn::Listening));
+        let paused = ViewModel::of(&open_reply("Which one?", false))
+            .sheet
+            .unwrap();
+        assert_eq!(paused.turn, Some(Turn::Paused));
     }
 
     #[test]

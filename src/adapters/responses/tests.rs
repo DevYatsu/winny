@@ -35,6 +35,7 @@ fn the_request_replays_output_items_and_answers_each_call() {
     let body = body(
         "m",
         &Request {
+            on_text: None,
             system: "s",
             messages: &messages,
             tools: &tools,
@@ -61,4 +62,30 @@ fn failed_cut_off_refused_and_unreadable_replies_are_errors() {
     ] {
         assert!(parse(reply).is_err(), "{reply}");
     }
+}
+
+#[test]
+fn a_streamed_reply_ends_with_the_whole_response() {
+    let seen = std::sync::Mutex::new(String::new());
+    let sink = |piece: &str| seen.lock().unwrap().push_str(piece);
+    let mut last = None;
+    for event in [
+        r#"{"type":"response.created","response":{"status":"in_progress"}}"#,
+        r#"{"type":"response.output_text.delta","delta":"Hi "}"#,
+        r#"{"type":"response.output_text.delta","delta":"there"}"#,
+        r#"{"type":"response.completed","response":{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"Hi there"}]}]}}"#,
+    ] {
+        final_response(serde_json::from_str(event).unwrap(), &sink, &mut last).unwrap();
+    }
+    assert_eq!(*seen.lock().unwrap(), "Hi there");
+    assert_eq!(
+        parse(&last.unwrap()).unwrap().text.as_deref(),
+        Some("Hi there")
+    );
+    let error = serde_json::json!({"type": "error", "message": "rate limited"});
+    assert!(
+        final_response(error, &sink, &mut None)
+            .unwrap_err()
+            .contains("rate limited")
+    );
 }

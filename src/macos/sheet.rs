@@ -5,29 +5,34 @@ use std::cell::RefCell;
 use objc2::rc::Retained;
 use objc2::{MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSAccessibility, NSColor, NSControlSize, NSFont, NSScrollView, NSScrollerStyle, NSTextField,
-    NSView,
+    NSAccessibility, NSColor, NSControlSize, NSFont, NSImage, NSImageSymbolConfiguration,
+    NSImageView, NSLineBreakMode, NSScreen, NSScrollView, NSScrollerStyle, NSTextField, NSView,
 };
-use objc2_foundation::{NSPoint, NSSize, NSString};
+use objc2_foundation::{NSNumber, NSPoint, NSSize, NSString, ns_string};
+use objc2_quartz_core::{CABasicAnimation, CAMediaTiming};
 
 use super::button::{ActionButton, button};
 use super::glass;
+use super::glyph::reduce_motion;
 use super::render::rect;
 use super::rich;
-use crate::core::presentation::{Tone, Width};
-use crate::core::view::{Button, Format, Sheet, UiAction};
+use crate::core::presentation::{Design, Tone, Width};
+use crate::core::view::{Button, Format, Sheet, Turn, UiAction};
 
 const COMPACT: f64 = 260.0;
 const REGULAR: f64 = 340.0;
 const WIDE: f64 = 480.0;
-const PADDING: f64 = 12.0;
+const PADDING: f64 = 14.0;
 const SPACING: f64 = 8.0;
 /// Between two buttons of a row.
 const BUTTON_GAP: f64 = 5.0;
 /// Between two rows of buttons.
 const ROW_GAP: f64 = 4.0;
-/// Longer text scrolls.
-const MAX_BODY: f64 = 260.0;
+/// The text grows with its content up to this share of the screen's height,
+/// and no further than `MAX_BODY`; beyond that it scrolls.
+const SCREEN_SHARE: f64 = 0.62;
+const MAX_BODY: f64 = 720.0;
+const MIN_BODY: f64 = 260.0;
 const MAX_CONTEXT: f64 = 80.0;
 const SCROLLER: f64 = 16.0;
 /// The narrowest and widest a button gets.
@@ -35,6 +40,18 @@ const BUTTON_WIDTH: f64 = 52.0;
 const MAX_BUTTON: f64 = 190.0;
 const BUTTON_HEIGHT: f64 = 20.0;
 const RADIUS: f64 = 18.0;
+/// The bar beside a banner or quote, and the room it takes.
+const BAR: f64 = 3.0;
+const BAR_GAP: f64 = 10.0;
+const TONE_SYMBOL: f64 = 14.0;
+/// Text sizes of a headline and a figure.
+const LEAD_POINTS: f64 = 17.0;
+const FIGURE_POINTS: f64 = 34.0;
+/// The "your turn" row: a symbol, then words.
+const TURN_HEIGHT: f64 = 16.0;
+const TURN_SYMBOL: f64 = 12.0;
+/// Slow enough to read as breathing, not as an alert.
+const BREATH_SECONDS: f64 = 0.9;
 
 pub fn view(
     mtm: MainThreadMarker,
@@ -47,18 +64,68 @@ pub fn view(
         Width::Wide => WIDE,
     };
     let width = full - 2.0 * PADDING;
+    let max_body = tallest_body(mtm);
 
-    let heading = (!sheet.heading.is_empty()).then(|| {
-        let field = label(mtm, &sheet.heading, Style::Heading, width);
+    // A banner or quote draws a bar on its left and indents its text.
+    let barred = matches!(sheet.design, Design::Banner | Design::Quote);
+    let indent = if barred { BAR + BAR_GAP } else { 0.0 };
+    let width = width - indent;
+    let tone_color = match sheet.tone {
+        Tone::Neutral => NSColor::systemBlueColor(),
+        Tone::Success => NSColor::systemGreenColor(),
+        Tone::Warning => NSColor::systemOrangeColor(),
+        Tone::Failure => NSColor::systemRedColor(),
+    };
+
+    let banner = sheet.design == Design::Banner;
+    let heading_text = match (banner, sheet.heading.is_empty(), sheet.tone) {
+        (true, true, Tone::Neutral) => "Note",
+        (true, true, Tone::Success) => "Done",
+        (true, true, Tone::Warning) => "Warning",
+        (true, true, Tone::Failure) => "Failed",
+        _ => sheet.heading.as_str(),
+    };
+    let heading = (!heading_text.is_empty()).then(|| {
+        let symbol = if banner { TONE_SYMBOL + 4.0 } else { 0.0 };
+        let field = label(mtm, heading_text, Style::Heading, width - symbol);
         // The heading's mark already differs by shape; color only supports it.
-        let color = match sheet.tone {
-            Tone::Neutral => NSColor::secondaryLabelColor(),
-            Tone::Success => NSColor::systemGreenColor(),
-            Tone::Warning => NSColor::systemOrangeColor(),
-            Tone::Failure => NSColor::systemRedColor(),
+        let color = match (banner, sheet.tone) {
+            (false, Tone::Neutral) => NSColor::secondaryLabelColor(),
+            _ => tone_color.clone(),
         };
         field.setTextColor(Some(&color));
-        field
+        if !banner {
+            return Retained::into_super(Retained::into_super(field));
+        }
+        let name = match sheet.tone {
+            Tone::Neutral => "info.circle.fill",
+            Tone::Success => "checkmark.circle.fill",
+            Tone::Warning => "exclamationmark.triangle.fill",
+            Tone::Failure => "xmark.octagon.fill",
+        };
+        let height = field.frame().size.height.max(TONE_SYMBOL);
+        let row = NSView::initWithFrame(NSView::alloc(mtm), rect(0.0, 0.0, width, height));
+        let image = symbol_view(mtm, name, TONE_SYMBOL, &tone_color);
+        image.setFrame(rect(
+            0.0,
+            (height - TONE_SYMBOL) / 2.0,
+            TONE_SYMBOL,
+            TONE_SYMBOL,
+        ));
+        field.setFrameOrigin(NSPoint::new(
+            symbol,
+            (height - field.frame().size.height) / 2.0,
+        ));
+        row.addSubview(&image);
+        row.addSubview(&field);
+        row
+    });
+    let lead = sheet.lead.as_deref().map(|text| {
+        let style = match sheet.design {
+            Design::Figure => Style::Figure,
+            _ => Style::Lead,
+        };
+        label(mtm, text, style, width)
     });
     let context = sheet
         .context
@@ -66,9 +133,11 @@ pub fn view(
         .map(|text| plain(mtm, text, width, MAX_CONTEXT));
     // Filled while the body is built, which may happen twice.
     let code_buttons = RefCell::new(Vec::new());
+    // A figure may be its value alone.
+    let has_body = !(sheet.lead.is_some() && sheet.body.trim().is_empty());
     let body = match sheet.format {
-        Format::Plain => plain(mtm, &sheet.body, width, MAX_BODY),
-        Format::Markdown => scrolling(mtm, MAX_BODY, width, |width| {
+        Format::Plain => plain(mtm, &sheet.body, width, max_body),
+        Format::Markdown => scrolling(mtm, max_body, width, |width| {
             code_buttons.borrow_mut().clear();
             rich::view(mtm, &sheet.body, width, &mut |block| {
                 sheet
@@ -77,6 +146,8 @@ pub fn view(
                     .filter(|(at, _)| *at == block)
                     .map(|(_, spec)| {
                         let made = made_button(mtm, spec, on_action);
+                        // A borderless button keeps the corner of the code quiet.
+                        made.view.setBordered(false);
                         let view = Retained::into_super(Retained::into_super(made.view.clone()));
                         code_buttons.borrow_mut().push(made);
                         view
@@ -93,7 +164,7 @@ pub fn view(
                 .map(|line| format!("\u{202D}{line}"))
                 .collect();
             let ordered = ordered.join("\n");
-            scrolling(mtm, MAX_BODY, width, |width| {
+            scrolling(mtm, max_body, width, |width| {
                 Retained::into_super(Retained::into_super(label(
                     mtm,
                     &ordered,
@@ -119,33 +190,62 @@ pub fn view(
             row.push(made);
         }
     }
-    let footer_height = rows.len() as f64 * (BUTTON_HEIGHT + ROW_GAP) - ROW_GAP;
+    rows.retain(|row| !row.is_empty());
+    // Without buttons the text ends the sheet, with no empty strip below.
+    let footer_height = if rows.is_empty() {
+        0.0
+    } else {
+        rows.len() as f64 * (BUTTON_HEIGHT + ROW_GAP) - ROW_GAP + SPACING
+    };
+    let turn = sheet.turn.map(|turn| turn_row(mtm, turn, width));
+    let turn_height = turn.as_ref().map_or(0.0, |_| TURN_HEIGHT + SPACING);
 
-    let heading_height = heading
-        .as_ref()
-        .map_or(0.0, |h| h.frame().size.height + SPACING);
-    let body_height = body.frame().size.height;
-    let context_height = context
-        .as_ref()
-        .map_or(0.0, |c| c.frame().size.height + SPACING);
-    let height =
-        PADDING + heading_height + context_height + body_height + SPACING + footer_height + PADDING;
+    // The text column, top to bottom, each part with the gap that follows it.
+    let mut column: Vec<(Retained<NSView>, f64)> = Vec::new();
+    if let Some(heading) = heading {
+        column.push((heading, SPACING));
+    }
+    if let Some(lead) = lead {
+        column.push((Retained::into_super(Retained::into_super(lead)), SPACING));
+    }
+    if let Some(context) = context {
+        column.push((Retained::into_super(context), SPACING));
+    }
+    if has_body {
+        column.push((Retained::into_super(body), SPACING));
+    }
+    if let Some(last) = column.last_mut() {
+        last.1 = 0.0;
+    }
+    let column_height: f64 = column
+        .iter()
+        .map(|(view, gap)| view.frame().size.height + gap)
+        .sum();
+    let height = PADDING + column_height + turn_height + footer_height + PADDING;
 
     let content = NSView::initWithFrame(NSView::alloc(mtm), rect(0.0, 0.0, full, height));
 
     // AppKit's origin is at the bottom: lay out from the buttons upwards.
-    let mut y = PADDING + footer_height + SPACING;
-    body.setFrameOrigin(NSPoint::new(PADDING, y));
-    content.addSubview(&body);
-    y += body_height + SPACING;
-    if let Some(context) = &context {
-        context.setFrameOrigin(NSPoint::new(PADDING, y));
-        content.addSubview(context);
-        y += context_height;
+    let mut y = PADDING + footer_height;
+    if let Some(turn) = &turn {
+        turn.setFrameOrigin(NSPoint::new(PADDING, y));
+        content.addSubview(turn);
+        y += turn_height;
     }
-    if let Some(heading) = &heading {
-        heading.setFrameOrigin(NSPoint::new(PADDING, y));
-        content.addSubview(heading);
+    if barred {
+        let color = if banner {
+            tone_color.clone()
+        } else {
+            NSColor::tertiaryLabelColor()
+        };
+        let bar = glass::pill(mtm, &color, BAR / 2.0);
+        bar.setFrame(rect(PADDING, y, BAR, column_height));
+        content.addSubview(&bar);
+    }
+    for (view, gap) in column.iter().rev() {
+        view.setFrameOrigin(NSPoint::new(PADDING + indent, y));
+        content.addSubview(view);
+        y += view.frame().size.height + gap;
     }
 
     let mut buttons = code_buttons.into_inner();
@@ -162,7 +262,88 @@ pub fn view(
         bottom += BUTTON_HEIGHT + ROW_GAP;
     }
 
-    (glass::background(mtm, &content, RADIUS), buttons)
+    let accent = sheet.turn.map(|_| NSColor::systemBlueColor());
+    (
+        glass::tinted(mtm, &content, RADIUS, accent.as_deref()),
+        buttons,
+    )
+}
+
+/// Says that the conversation waits for the user: a symbol and words in the
+/// accent color, the symbol breathing while the microphone is open.
+fn turn_row(mtm: MainThreadMarker, turn: Turn, width: f64) -> Retained<NSView> {
+    let row = NSView::initWithFrame(NSView::alloc(mtm), rect(0.0, 0.0, width, TURN_HEIGHT));
+    let accent = NSColor::systemBlueColor();
+    let name = match turn {
+        Turn::Listening => "waveform",
+        Turn::Paused => "ellipsis.bubble.fill",
+    };
+    let image = NSImageView::initWithFrame(
+        NSImageView::alloc(mtm),
+        rect(0.0, 0.0, TURN_HEIGHT, TURN_HEIGHT),
+    );
+    image.setImage(
+        NSImage::imageWithSystemSymbolName_accessibilityDescription(
+            &NSString::from_str(name),
+            None,
+        )
+        .as_deref(),
+    );
+    // SAFETY: reading an immutable AppKit constant.
+    let weight = unsafe { objc2_app_kit::NSFontWeightSemibold };
+    image.setSymbolConfiguration(Some(
+        &NSImageSymbolConfiguration::configurationWithPointSize_weight(TURN_SYMBOL, weight),
+    ));
+    image.setContentTintColor(Some(&accent));
+    // The words carry the meaning for screen readers.
+    image.setAccessibilityElement(false);
+    if turn == Turn::Listening && !reduce_motion() {
+        image.setWantsLayer(true);
+        if let Some(layer) = image.layer() {
+            let breath = CABasicAnimation::animationWithKeyPath(Some(ns_string!("opacity")));
+            // SAFETY: `opacity` animates between numbers.
+            unsafe {
+                breath.setFromValue(Some(&NSNumber::new_f64(0.35)));
+                breath.setToValue(Some(&NSNumber::new_f64(1.0)));
+            }
+            breath.setDuration(BREATH_SECONDS);
+            breath.setAutoreverses(true);
+            breath.setRepeatCount(f32::INFINITY);
+            layer.addAnimation_forKey(&breath, Some(ns_string!("breath")));
+        }
+    }
+    row.addSubview(&image);
+
+    let text = NSTextField::labelWithString(&NSString::from_str(turn.label()), mtm);
+    // SAFETY: reading an immutable AppKit constant.
+    let medium = unsafe { objc2_app_kit::NSFontWeightMedium };
+    text.setFont(Some(&NSFont::systemFontOfSize_weight(
+        NSFont::smallSystemFontSize(),
+        medium,
+    )));
+    text.setTextColor(Some(&accent));
+    // A narrow panel shortens the words rather than cutting them silently.
+    text.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+    text.sizeToFit();
+    let size = text.frame().size;
+    let x = TURN_HEIGHT + 4.0;
+    text.setFrame(rect(
+        x,
+        (TURN_HEIGHT - size.height) / 2.0,
+        (width - x).min(size.width),
+        size.height,
+    ));
+    row.addSubview(&text);
+    row
+}
+
+/// How tall the text may grow before it scrolls, on the screen in use.
+fn tallest_body(mtm: MainThreadMarker) -> f64 {
+    NSScreen::mainScreen(mtm)
+        .map_or(MIN_BODY, |screen| {
+            screen.visibleFrame().size.height * SCREEN_SHARE
+        })
+        .clamp(MIN_BODY, MAX_BODY)
 }
 
 /// A button as wide as its words need.
@@ -229,6 +410,46 @@ enum Style {
     /// A quiet title above the text it introduces.
     Heading,
     Fixed,
+    /// The first line of a headline.
+    Lead,
+    /// One value, shown big.
+    Figure,
+}
+
+/// The rounded variant of `font`, which suits numbers shown big.
+fn rounded(font: Retained<NSFont>) -> Retained<NSFont> {
+    // SAFETY: reading an immutable AppKit constant.
+    let design = unsafe { objc2_app_kit::NSFontDescriptorSystemDesignRounded };
+    font.fontDescriptor()
+        .fontDescriptorWithDesign(design)
+        .and_then(|descriptor| NSFont::fontWithDescriptor_size(&descriptor, font.pointSize()))
+        .unwrap_or(font)
+}
+
+/// An SF Symbol of `points` in `color`, hidden from screen readers: the
+/// words beside it carry the meaning.
+fn symbol_view(
+    mtm: MainThreadMarker,
+    name: &str,
+    points: f64,
+    color: &NSColor,
+) -> Retained<NSImageView> {
+    let image = NSImageView::initWithFrame(NSImageView::alloc(mtm), rect(0.0, 0.0, points, points));
+    image.setImage(
+        NSImage::imageWithSystemSymbolName_accessibilityDescription(
+            &NSString::from_str(name),
+            None,
+        )
+        .as_deref(),
+    );
+    // SAFETY: reading an immutable AppKit constant.
+    let weight = unsafe { objc2_app_kit::NSFontWeightSemibold };
+    image.setSymbolConfiguration(Some(
+        &NSImageSymbolConfiguration::configurationWithPointSize_weight(points * 0.86, weight),
+    ));
+    image.setContentTintColor(Some(color));
+    image.setAccessibilityElement(false);
+    image
 }
 
 /// Wrapping text sized to its content.
@@ -241,14 +462,22 @@ fn label(mtm: MainThreadMarker, text: &str, style: Style, width: f64) -> Retaine
         Style::Plain => NSFont::systemFontOfSize(size),
         Style::Heading => NSFont::boldSystemFontOfSize(NSFont::smallSystemFontSize()),
         Style::Fixed => NSFont::monospacedSystemFontOfSize_weight(size, regular),
+        // SAFETY: reading an immutable AppKit constant.
+        Style::Lead => NSFont::systemFontOfSize_weight(LEAD_POINTS, unsafe {
+            objc2_app_kit::NSFontWeightSemibold
+        }),
+        Style::Figure => rounded(NSFont::systemFontOfSize_weight(FIGURE_POINTS, unsafe {
+            // SAFETY: reading an immutable AppKit constant.
+            objc2_app_kit::NSFontWeightBold
+        })),
     };
     field.setFont(Some(&font));
     let color = match style {
         Style::Heading => NSColor::secondaryLabelColor(),
-        Style::Plain | Style::Fixed => NSColor::labelColor(),
+        Style::Plain | Style::Fixed | Style::Lead | Style::Figure => NSColor::labelColor(),
     };
     field.setTextColor(Some(&color));
-    // Selecting text would need keyboard focus; the Copy button replaces it.
+    // Selecting text would need keyboard focus; code keeps its Copy button.
     field.setSelectable(false);
     let fitted = field.sizeThatFits(NSSize::new(width, f64::MAX));
     field.setFrameSize(NSSize::new(width, fitted.height));

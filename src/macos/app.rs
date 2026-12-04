@@ -72,7 +72,8 @@ impl App {
             input,
             Input::Session(
                 _,
-                SessionEvent::ModelReply(_)
+                SessionEvent::ModelText(_)
+                    | SessionEvent::ModelReply(_)
                     | SessionEvent::ModelAnswer(_)
                     | SessionEvent::ModelDone
                     | SessionEvent::ModelToolRequests(_)
@@ -173,7 +174,6 @@ fn on_ui_action(action: UiAction) {
             post(Input::User(UserEvent::Mute));
             on_main(move |_| speech::read(&text));
         }
-        UiAction::Close => post(Input::User(UserEvent::Close)),
         UiAction::Reject(step) => post(Input::User(UserEvent::Reject(step))),
         UiAction::Accept(step) => on_main(move |app| {
             // The second click of a double click lands on the next card,

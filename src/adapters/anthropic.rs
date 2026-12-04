@@ -6,7 +6,9 @@ use serde_json::{Value, json};
 
 use super::http;
 use crate::core::config::Config;
-use crate::core::llm::{BoxFuture, LlmClient, LlmError, Message, ModelTurn, Request, ToolCall};
+use crate::core::llm::{
+    BoxFuture, LlmClient, LlmError, Message, ModelTurn, Request, TextSink, ToolCall,
+};
 
 const VERSION: &str = "2026-10-21";
 const MAX_TOKENS: u32 = 16_000;
@@ -52,7 +54,31 @@ impl AnthropicClient {
         if !key.is_empty() {
             call = call.header("x-api-key", key.expose());
         }
-        let text = http::send(call.json(&body), key).await?;
+        let streamed = match request.on_text {
+            None => None,
+            Some(on_text) => {
+                let mut streaming = body.clone();
+                streaming["stream"] = json!(true);
+                let mut whole = Assembly::default();
+                match http::stream(
+                    call.try_clone()
+                        .ok_or(LlmError(http::UNREADABLE.into()))?
+                        .json(&streaming),
+                    key,
+                    &mut |event| whole.add(event, on_text),
+                )
+                .await?
+                {
+                    http::Streamed::Whole(text) => Some(text),
+                    http::Streamed::Events => whole.finish(),
+                }
+            }
+        };
+        // A stream that never started a message is asked for again, whole.
+        let text = match streamed {
+            Some(text) => text,
+            None => http::send(call.json(&body), key).await?,
+        };
         parse(&text).map_err(|e| LlmError(key.redact(&e)))
     }
 }
@@ -132,6 +158,101 @@ fn replayable(content: &[Value]) -> Vec<Value> {
         })
         .map(|(_, block)| block.clone())
         .collect()
+}
+
+/// Rebuilds the message from its stream: blocks start whole, then grow by
+/// deltas. A tool call's input arrives as pieces of JSON text, parsed once
+/// the block ends. Thinking and signatures are kept for replay.
+#[derive(Default)]
+struct Assembly {
+    message: Value,
+    blocks: Vec<Value>,
+    inputs: Vec<String>,
+}
+
+impl Assembly {
+    fn add(&mut self, event: Value, on_text: TextSink<'_>) -> Result<(), String> {
+        let index = event["index"].as_u64().map_or(0, |i| i as usize);
+        match event["type"].as_str().unwrap_or_default() {
+            "message_start" => self.message = event["message"].clone(),
+            "content_block_start" => {
+                if self.blocks.len() <= index {
+                    self.blocks.resize(index + 1, Value::Null);
+                    self.inputs.resize(index + 1, String::new());
+                }
+                self.blocks[index] = event["content_block"].clone();
+            }
+            "content_block_delta" => {
+                let Some(block) = self.blocks.get_mut(index) else {
+                    return Err(http::UNREADABLE.into());
+                };
+                let delta = &event["delta"];
+                let append = |block: &mut Value, field: &str, piece: &str| {
+                    let old = block[field].as_str().unwrap_or_default();
+                    block[field] = Value::String(format!("{old}{piece}"));
+                };
+                match delta["type"].as_str().unwrap_or_default() {
+                    "text_delta" => {
+                        let piece = delta["text"].as_str().unwrap_or_default();
+                        append(block, "text", piece);
+                        on_text(piece);
+                    }
+                    "input_json_delta" => {
+                        self.inputs[index]
+                            .push_str(delta["partial_json"].as_str().unwrap_or_default());
+                    }
+                    "thinking_delta" => {
+                        append(
+                            block,
+                            "thinking",
+                            delta["thinking"].as_str().unwrap_or_default(),
+                        );
+                    }
+                    "signature_delta" => {
+                        block["signature"] = delta["signature"].clone();
+                    }
+                    _ => {}
+                }
+            }
+            "content_block_stop" => {
+                let input = self
+                    .inputs
+                    .get(index)
+                    .map(String::as_str)
+                    .unwrap_or_default();
+                if let Some(block) = self.blocks.get_mut(index)
+                    && block["type"] == "tool_use"
+                    && !input.trim().is_empty()
+                {
+                    // Unreadable input becomes an error the registry reports.
+                    block["input"] = serde_json::from_str(input).unwrap_or(Value::Null);
+                }
+            }
+            "message_delta" => {
+                if let Some(stop) = event["delta"].get("stop_reason") {
+                    self.message["stop_reason"] = stop.clone();
+                }
+            }
+            "error" => {
+                return Err(format!(
+                    "The model request failed: {}",
+                    http::error_detail(&event.to_string())
+                ));
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// The whole message, or `None` if the stream never started one.
+    fn finish(mut self) -> Option<String> {
+        if !self.message.is_object() {
+            return None;
+        }
+        self.blocks.retain(|block| !block.is_null());
+        self.message["content"] = Value::Array(self.blocks);
+        Some(self.message.to_string())
+    }
 }
 
 fn parse(text: &str) -> Result<ModelTurn, String> {

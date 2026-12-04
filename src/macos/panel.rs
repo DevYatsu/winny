@@ -10,6 +10,8 @@ use objc2_app_kit::{
 use objc2_foundation::{NSPoint, NSRect, NSSize};
 
 const FADE_SECONDS: f64 = 0.14;
+/// How far below the top of the screen a panel's top edge first appears.
+const TOP_SHARE: f64 = 0.22;
 
 define_class!(
     // SAFETY: NSPanel allows subclassing, and the class has no `Drop`.
@@ -70,16 +72,25 @@ impl FloatingPanel {
         Self { panel }
     }
 
-    /// Replaces the content and shows the panel in the middle of the active
-    /// screen.
+    /// Replaces the content and shows the panel in the upper part of the
+    /// active screen, centred across it.
     pub fn show(&self, content: &NSView) {
         let size = content.frame().size;
         if let Some(screen) = NSScreen::mainScreen(self.panel.mtm()) {
             let area = screen.visibleFrame();
-            let origin = NSPoint::new(
-                area.origin.x + (area.size.width - size.width) / 2.0,
-                area.origin.y + (area.size.height - size.height) / 2.0,
-            );
+            // The top edge sits a fixed share below the screen's top, as
+            // Spotlight's does, so the panel can grow downward as text arrives.
+            let top = area.origin.y + area.size.height * (1.0 - TOP_SHARE);
+            let first = (top - size.height).max(area.origin.y);
+            // A panel already on screen keeps its top edge and grows down, so
+            // text being written does not jump; it only rises to stay on screen.
+            let y = if self.panel.isVisible() {
+                let frame = self.panel.frame();
+                (frame.origin.y + frame.size.height - size.height).max(area.origin.y)
+            } else {
+                first
+            };
+            let origin = NSPoint::new(area.origin.x + (area.size.width - size.width) / 2.0, y);
             self.panel
                 .setFrame_display(NSRect::new(origin, size), false);
         }

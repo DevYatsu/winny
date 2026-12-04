@@ -2,7 +2,9 @@
 
 use serde_json::json;
 
-use super::llm::{LlmClient, Message, Request, ToolSpec};
+use std::sync::Mutex;
+
+use super::llm::{LlmClient, Message, Request, TextSink, ToolSpec};
 use super::presentation::{self, Choice, PRESENT};
 use super::registry::Registry;
 use super::session::{Reply, SessionEvent, StepResult};
@@ -15,8 +17,12 @@ pub const MAX_TURNS: u32 = 8;
 const SYSTEM_PROMPT: &str = "You are winny, a voice assistant on the user's Mac. \
 The user's message is a speech transcript and may contain recognition errors. \
 Use the tools to act. Answer in the user's language, briefly. \
-Your text is shown in a small overlay: write plain sentences, and use Markdown only where it \
-helps, such as a fenced code block with its language for code. \
+Your text is shown in a small overlay, so make every reply clear and easy to read at a glance: \
+put the answer itself in the first sentence; keep paragraphs to one to three short sentences, \
+separated by a blank line; use a numbered list for steps and a bulleted list for three or more \
+items; bold only the one fact that matters most; put commands and code in a fenced code block \
+with its language, and short names, paths or keys in inline code; use a table only to compare \
+things. No headings in a short reply, no introduction, no closing offer of more help. \
 This is a conversation: after your reply the user can answer. \
 Call end_conversation when the discussion is over: the user says goodbye, thanks you or wants \
 to stop. A request that only asks you to do something, such as opening a page or playing music, \
@@ -81,8 +87,19 @@ impl Conversation {
 
     /// Asks the model for its next turn.
     pub async fn next(&mut self, client: &dyn LlmClient, tools: &Registry) -> SessionEvent {
+        self.next_streaming(client, tools, None).await
+    }
+
+    /// Like [`Self::next`], and reports the text of each model request as it
+    /// grows: `on_text` always receives the whole text written so far.
+    pub async fn next_streaming(
+        &mut self,
+        client: &dyn LlmClient,
+        tools: &Registry,
+        on_text: Option<TextSink<'_>>,
+    ) -> SessionEvent {
         loop {
-            if let Some(event) = self.turn(client, tools).await {
+            if let Some(event) = self.turn(client, tools, on_text).await {
                 return event;
             }
         }
@@ -90,7 +107,12 @@ impl Conversation {
 
     /// One model request. `None` means the model only arranged its reply and
     /// has yet to write it.
-    async fn turn(&mut self, client: &dyn LlmClient, tools: &Registry) -> Option<SessionEvent> {
+    async fn turn(
+        &mut self,
+        client: &dyn LlmClient,
+        tools: &Registry,
+        on_text: Option<TextSink<'_>>,
+    ) -> Option<SessionEvent> {
         if self.turns == MAX_TURNS {
             return Some(SessionEvent::Failed(format!(
                 "Stopped after {MAX_TURNS} model turns. Try a simpler request."
@@ -100,10 +122,19 @@ impl Conversation {
         let mut specs = tools.specs();
         specs.push(end_conversation());
         specs.push(presentation::spec());
+        // Pieces add up per request: each request's text starts afresh.
+        let written = Mutex::new(String::new());
+        let grow = |piece: &str| {
+            if let (Some(report), Ok(mut text)) = (on_text, written.lock()) {
+                text.push_str(piece);
+                report(&text);
+            }
+        };
         let request = Request {
             system: SYSTEM_PROMPT,
             messages: &self.messages,
             tools: &specs,
+            on_text: on_text.map(|_| &grow as TextSink<'_>),
         };
         let turn = match client.complete(request).await {
             Ok(turn) => turn,

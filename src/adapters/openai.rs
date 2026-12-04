@@ -6,7 +6,9 @@ use serde_json::{Value, json};
 
 use super::http;
 use crate::core::config::Config;
-use crate::core::llm::{BoxFuture, LlmClient, LlmError, Message, ModelTurn, Request, ToolCall};
+use crate::core::llm::{
+    BoxFuture, LlmClient, LlmError, Message, ModelTurn, Request, TextSink, ToolCall,
+};
 
 pub struct OpenAiClient {
     http: reqwest::Client,
@@ -26,15 +28,35 @@ impl OpenAiClient {
             "{}/chat/completions",
             self.config.endpoint.trim_end_matches('/')
         );
-        let mut call = self
-            .http
-            .post(url)
-            .json(&body(&self.config.model, &request));
         let key = &self.config.api_key;
-        if !key.is_empty() {
-            call = call.bearer_auth(key.expose());
-        }
-        let text = http::send(call, key).await?;
+        let call = |stream: bool| {
+            let mut body = body(&self.config.model, &request);
+            if stream {
+                body["stream"] = json!(true);
+            }
+            let call = self.http.post(&url).json(&body);
+            if key.is_empty() {
+                call
+            } else {
+                call.bearer_auth(key.expose())
+            }
+        };
+        let streamed = match request.on_text {
+            None => None,
+            Some(on_text) => {
+                let mut whole = Assembly::default();
+                match http::stream(call(true), key, &mut |event| whole.add(&event, on_text)).await?
+                {
+                    http::Streamed::Whole(text) => Some(text),
+                    http::Streamed::Events => whole.finish(),
+                }
+            }
+        };
+        // A stream this client could not follow is asked for again, whole.
+        let text = match streamed {
+            Some(text) => text,
+            None => http::send(call(false), key).await?,
+        };
         parse(&text).map_err(|e| LlmError(key.redact(&e)))
     }
 }
@@ -69,6 +91,99 @@ fn body(model: &str, request: &Request<'_>) -> Value {
             .collect();
     }
     body
+}
+
+/// Rebuilds a whole response from streamed chunks, so the same parser reads
+/// both. Each chunk's `delta` holds pieces of the message: text, pieces of tool
+/// calls by index, and any other text field (such as reasoning) to replay.
+#[derive(Default)]
+struct Assembly {
+    /// At least one chunk had the expected shape.
+    understood: bool,
+    message: serde_json::Map<String, Value>,
+    content: String,
+    calls: Vec<(String, String, String)>,
+}
+
+impl Assembly {
+    fn add(&mut self, event: &Value, on_text: TextSink<'_>) -> Result<(), String> {
+        if event.get("error").is_some_and(|e| !e.is_null()) {
+            return Err(format!(
+                "The model request failed: {}",
+                http::error_detail(&event.to_string())
+            ));
+        }
+        let Some(delta) = event["choices"][0]["delta"].as_object() else {
+            return Ok(());
+        };
+        self.understood = true;
+        for (name, value) in delta {
+            match (name.as_str(), value) {
+                ("role", _) => {}
+                ("content", Value::String(piece)) => {
+                    self.content.push_str(piece);
+                    on_text(piece);
+                }
+                ("tool_calls", Value::Array(pieces)) => {
+                    for (position, piece) in pieces.iter().enumerate() {
+                        let index = piece["index"].as_u64().map_or(position, |i| i as usize);
+                        if self.calls.len() <= index {
+                            self.calls.resize(index + 1, Default::default());
+                        }
+                        let call = &mut self.calls[index];
+                        if let Some(id) = piece["id"].as_str() {
+                            call.0 = id.to_owned();
+                        }
+                        call.1
+                            .push_str(piece["function"]["name"].as_str().unwrap_or_default());
+                        call.2
+                            .push_str(piece["function"]["arguments"].as_str().unwrap_or_default());
+                    }
+                }
+                (_, Value::String(piece)) => {
+                    let field = self
+                        .message
+                        .entry(name.clone())
+                        .or_insert_with(|| Value::String(String::new()));
+                    if let Value::String(text) = field {
+                        text.push_str(piece);
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// The whole response, or `None` if the stream had nothing recognizable.
+    fn finish(mut self) -> Option<String> {
+        if !self.understood {
+            return None;
+        }
+        self.message.insert("role".into(), json!("assistant"));
+        let has_calls = !self.calls.is_empty();
+        self.message.insert(
+            "content".into(),
+            if self.content.is_empty() && has_calls {
+                Value::Null
+            } else {
+                json!(self.content)
+            },
+        );
+        if has_calls {
+            let calls: Vec<Value> = self
+                .calls
+                .into_iter()
+                .map(|(id, name, arguments)| {
+                    json!({"id": id, "type": "function",
+                           "function": {"name": name, "arguments": arguments}})
+                })
+                .collect();
+            self.message
+                .insert("tool_calls".into(), Value::Array(calls));
+        }
+        Some(json!({"choices": [{"message": self.message}]}).to_string())
+    }
 }
 
 fn parse(text: &str) -> Result<ModelTurn, String> {

@@ -38,14 +38,17 @@ fn main() {
                 },
                 code_buttons: Vec::new(),
                 buttons: vec![Button {
-                    label: if card { "Accept" } else { "Close" }.into(),
+                    label: if card { "Accept" } else { "Copy" }.into(),
                     accessibility_label: "measurement".into(),
                     action: if card {
                         UiAction::Accept(StepId(1))
                     } else {
-                        UiAction::Close
+                        UiAction::Copy("measurement".into())
                     },
                 }],
+                turn: None,
+                design: Default::default(),
+                lead: None,
             }),
         }
     }

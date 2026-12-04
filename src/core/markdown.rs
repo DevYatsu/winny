@@ -27,7 +27,12 @@ pub enum Block {
     /// Flowing text. Line breaks are part of the spans.
     Text(Vec<Span>),
     /// Preformatted text, drawn on its own background.
-    Code { language: String, text: String },
+    Code {
+        language: String,
+        text: String,
+        /// A table, laid out as text: shown like code, but not code.
+        table: bool,
+    },
 }
 
 #[derive(Default)]
@@ -42,6 +47,8 @@ struct Builder {
     links: Vec<(String, usize)>,
     /// Language and text of the open code block or table.
     code: Option<(String, String)>,
+    /// The open block is a table.
+    table: bool,
 }
 
 impl Builder {
@@ -108,9 +115,10 @@ impl Builder {
         }
     }
 
-    fn open_code(&mut self, language: &str) {
+    fn open_code(&mut self, language: &str, table: bool) {
         self.flush_text();
         self.code = Some((language.to_owned(), String::new()));
+        self.table = table;
     }
 
     fn close_code(&mut self) {
@@ -118,6 +126,7 @@ impl Builder {
             self.blocks.push(Block::Code {
                 language,
                 text: text.trim_end_matches('\n').to_owned(),
+                table: self.table,
             });
         }
     }
@@ -138,10 +147,10 @@ impl Builder {
                     CodeBlockKind::Fenced(info) => info.split_whitespace().next().unwrap_or(""),
                     CodeBlockKind::Indented => "",
                 };
-                self.open_code(language);
+                self.open_code(language, false);
             }
             // A table keeps its columns apart in fixed-width text.
-            Tag::Table(_) => self.open_code(""),
+            Tag::Table(_) => self.open_code("", true),
             Tag::List(first) => {
                 if self.lists.is_empty() {
                     self.breaks(2);

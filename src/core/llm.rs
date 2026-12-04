@@ -43,10 +43,15 @@ pub struct ToolSpec {
     pub parameters: Value,
 }
 
+/// Receives each piece of the reply's text as the model writes it.
+pub type TextSink<'a> = &'a (dyn Fn(&str) + Send + Sync);
+
 pub struct Request<'a> {
     pub system: &'a str,
     pub messages: &'a [Message],
     pub tools: &'a [ToolSpec],
+    /// When set, the reply is streamed and its text reported as it comes.
+    pub on_text: Option<TextSink<'a>>,
 }
 
 /// The message says what failed and what to do. It never contains the API key.

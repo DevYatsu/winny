@@ -41,7 +41,7 @@ pub struct Glyph {
     bars: Vec<Retained<NSBox>>,
 }
 
-fn reduce_motion() -> bool {
+pub(super) fn reduce_motion() -> bool {
     NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
 }
 

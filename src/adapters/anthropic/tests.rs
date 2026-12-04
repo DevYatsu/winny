@@ -35,6 +35,7 @@ fn the_request_replays_the_turn_and_groups_results() {
     let body = body(
         "m",
         &Request {
+            on_text: None,
             system: "s",
             messages: &messages,
             tools: &tools,
@@ -84,4 +85,37 @@ fn fallback_is_requested_only_where_it_exists() {
     assert!(!uses(
         "provider='anthropic'\nendpoint='http://localhost:1/v1'"
     ));
+}
+
+#[test]
+fn a_streamed_reply_rebuilds_blocks_for_replay() {
+    let seen = std::sync::Mutex::new(String::new());
+    let sink = |piece: &str| seen.lock().unwrap().push_str(piece);
+    let mut whole = Assembly::default();
+    for event in [
+        r#"{"type":"message_start","message":{"role":"assistant","content":[],"stop_reason":null}}"#,
+        r#"{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}"#,
+        r#"{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"hmm"}}"#,
+        r#"{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig"}}"#,
+        r#"{"type":"content_block_stop","index":0}"#,
+        r#"{"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}"#,
+        r#"{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"Opening"}}"#,
+        r#"{"type":"content_block_stop","index":1}"#,
+        r#"{"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"t1","name":"open_app","input":{}}}"#,
+        r#"{"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"name\":"}}"#,
+        r#"{"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"\"Notes\"}"}}"#,
+        r#"{"type":"content_block_stop","index":2}"#,
+        r#"{"type":"message_delta","delta":{"stop_reason":"tool_use"}}"#,
+    ] {
+        whole
+            .add(serde_json::from_str(event).unwrap(), &sink)
+            .unwrap();
+    }
+    let turn = parse(&whole.finish().unwrap()).unwrap();
+    assert_eq!(Assembly::default().finish(), None);
+    assert_eq!(*seen.lock().unwrap(), "Opening");
+    assert_eq!(turn.text.as_deref(), Some("Opening"));
+    assert_eq!(turn.calls[0].arguments, r#"{"name":"Notes"}"#);
+    assert_eq!(turn.replay[0]["thinking"], "hmm");
+    assert_eq!(turn.replay[0]["signature"], "sig");
 }

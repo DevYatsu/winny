@@ -19,7 +19,7 @@ use super::keychain::Keychain;
 use super::listener::Listener;
 use super::log::log;
 use super::render::MacRenderer;
-use super::settings_window;
+use super::settings_window::{self, Purpose};
 use super::sound;
 use crate::adapters::config_file::{self, Settings};
 use crate::adapters::tools::clipboard::{SystemClipboard, TextClipboard};
@@ -115,7 +115,7 @@ impl App {
             },
             Effect::StopListening => self.listener.stop(),
             Effect::PlayChime(chime) => sound::play(chime),
-            Effect::OpenSettings => settings_window::open(),
+            Effect::OpenSettings => settings_window::open(Purpose::Settings),
             Effect::AskModel(session, transcript) => {
                 self.asked = Some(Instant::now());
                 self.brain.ask(session, transcript);
@@ -184,23 +184,28 @@ pub fn run() {
         Ok(brain) => brain,
         Err(e) => return log!("cannot start the async runtime: {e}"),
     };
+    let (hotkey, needs_setup) = match settings() {
+        Ok(settings) => (settings.hotkey, settings.config.needs_key()),
+        Err(message) => {
+            log!("{message} Using option+a until it is fixed.");
+            (HotKey::new(Some(Modifiers::ALT), Code::KeyA), true)
+        }
+    };
     APP.with(|slot| {
         *slot.borrow_mut() = Some(App {
             controller: SessionController::new(),
             renderer: MacRenderer::new(mtm, on_ui_action),
-            hotkeys: Hotkeys::new(settings().map_or_else(
-                |message| {
-                    log!("{message} Using option+a until it is fixed.");
-                    HotKey::new(Some(Modifiers::ALT), Code::KeyA)
-                },
-                |settings| settings.hotkey,
-            )),
+            hotkeys: Hotkeys::new(hotkey),
             listener: Listener::default(),
             brain,
             asked: None,
             card: None,
         });
     });
+    if needs_setup {
+        // Queued, so the window opens once the run loop is running.
+        on_main(|_| settings_window::open(Purpose::Welcome));
+    }
     log!("ready");
     app.run();
 }

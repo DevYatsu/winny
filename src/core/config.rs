@@ -105,6 +105,14 @@ impl Default for Config {
 }
 
 impl Config {
+    /// A remote endpoint without a key: winny is not set up yet. A server on
+    /// this machine needs none.
+    pub fn needs_key(&self) -> bool {
+        let local = url::Url::parse(&self.endpoint)
+            .is_ok_and(|url| matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")));
+        self.api_key.is_empty() && !local
+    }
+
     /// Under which name the key is kept: the endpoint's host and port, so that
     /// a key is only ever sent to the service it was stored for.
     pub fn key_account(&self) -> String {
@@ -268,6 +276,20 @@ provider='anthropic'",
         )
         .unwrap();
         assert_eq!(c.model, "claude-haiku-5-5");
+    }
+
+    #[test]
+    fn only_a_remote_endpoint_without_a_key_needs_setup() {
+        assert!(Config::default().needs_key());
+        assert!(!Config::parse("api_key='k'").unwrap().needs_key());
+        for local in [
+            "http://localhost:11434/v1",
+            "http://127.0.0.1/v1",
+            "http://[::1]/v1",
+        ] {
+            let config = Config::parse(&format!("endpoint='{local}'")).unwrap();
+            assert!(!config.needs_key(), "{local}");
+        }
     }
 
     #[test]

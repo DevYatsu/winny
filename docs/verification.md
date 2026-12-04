@@ -119,6 +119,10 @@ Unit tests cover the spoken request, the file edit and saving. Nobody has seen t
 - [ ] Save, Cancel, Esc and an invalid value behave as expected.
 - [ ] "Open Spotify settings" does not open winny's window.
 
+## First launch
+
+- [ ] With no stored key, starting the app opens "Welcome to winny" in front. After saving a key, the next start opens nothing.
+
 ## Markdown in answers
 
 Unit tests cover parsing and highlighting. One dark-mode bubble was checked off screen.

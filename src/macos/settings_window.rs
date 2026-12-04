@@ -27,6 +27,8 @@ use crate::core::tool::{Declaration, Preview, Risk, Tool, ToolResult};
 
 const WIDTH: f64 = 520.0;
 const HEIGHT: f64 = 340.0;
+/// Room for the longer note shown on first launch.
+const WELCOME_EXTRA: f64 = 48.0;
 const MARGIN: f64 = 20.0;
 const LABEL: f64 = 100.0;
 const ROW: f64 = 36.0;
@@ -48,8 +50,15 @@ thread_local! {
     static OPEN: RefCell<Option<Controls>> = const { RefCell::new(None) };
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub enum Purpose {
+    Settings,
+    /// Shown at launch while winny is not set up.
+    Welcome,
+}
+
 /// Shows the window with the current settings. Must run on the main thread.
-pub fn open() {
+pub fn open(purpose: Purpose) {
     let Some(mtm) = MainThreadMarker::new() else {
         return;
     };
@@ -57,7 +66,7 @@ pub fn open() {
         Ok(settings) => (settings.config, String::new()),
         Err(message) => (Config::default(), message),
     };
-    let controls = build(mtm, &config, &problem);
+    let controls = build(mtm, purpose, &config, &problem);
     let application = NSApplication::sharedApplication(mtm);
     // Without an Edit menu, an agent app's text fields cannot paste.
     install_edit_menu(mtm, &application);
@@ -73,12 +82,17 @@ pub fn open() {
     });
 }
 
-fn build(mtm: MainThreadMarker, config: &Config, problem: &str) -> Controls {
+fn build(mtm: MainThreadMarker, purpose: Purpose, config: &Config, problem: &str) -> Controls {
+    let extra = match purpose {
+        Purpose::Settings => 0.0,
+        Purpose::Welcome => WELCOME_EXTRA,
+    };
+    let height = HEIGHT + extra;
     // SAFETY: a plain window initializer.
     let window = unsafe {
         NSWindow::initWithContentRect_styleMask_backing_defer(
             NSWindow::alloc(mtm),
-            rect(0.0, 0.0, WIDTH, HEIGHT),
+            rect(0.0, 0.0, WIDTH, height),
             NSWindowStyleMask::Titled | NSWindowStyleMask::Closable,
             NSBackingStoreType::Buffered,
             false,
@@ -86,11 +100,14 @@ fn build(mtm: MainThreadMarker, config: &Config, problem: &str) -> Controls {
     };
     // SAFETY: `Retained` owns the window, so AppKit must not release it.
     unsafe { window.setReleasedWhenClosed(false) };
-    window.setTitle(ns_string!("winny Settings"));
-    let content = NSView::initWithFrame(NSView::alloc(mtm), rect(0.0, 0.0, WIDTH, HEIGHT));
+    window.setTitle(match purpose {
+        Purpose::Settings => ns_string!("winny Settings"),
+        Purpose::Welcome => ns_string!("Welcome to winny"),
+    });
+    let content = NSView::initWithFrame(NSView::alloc(mtm), rect(0.0, 0.0, WIDTH, height));
     let form = Form::of(config);
     let x = MARGIN + LABEL + 10.0;
-    let mut y = HEIGHT - MARGIN - 26.0;
+    let mut y = height - MARGIN - 26.0;
     let mut row = |title: &str, field: &NSView| {
         let label = NSTextField::labelWithString(&NSString::from_str(title), mtm);
         label.setAlignment(NSTextAlignment::Right);
@@ -137,15 +154,23 @@ fn build(mtm: MainThreadMarker, config: &Config, problem: &str) -> Controls {
     row("Language", &language);
     row("Hotkey", &hotkey);
 
-    let note = NSTextField::wrappingLabelWithString(
-        ns_string!("The key is kept in the macOS Keychain. A new hotkey applies after a restart."),
-        mtm,
-    );
+    let note = match purpose {
+        Purpose::Settings => {
+            "The key is kept in the macOS Keychain. A new hotkey applies after a restart."
+                .to_owned()
+        }
+        Purpose::Welcome => format!(
+            "Add your API key and click Save. Then press {} and speak. macOS asks for the \
+             microphone and speech recognition the first time. Say “settings” to come back here.",
+            config.hotkey
+        ),
+    };
+    let note = NSTextField::wrappingLabelWithString(&NSString::from_str(&note), mtm);
     note.setFont(Some(&NSFont::systemFontOfSize(
         NSFont::smallSystemFontSize(),
     )));
     note.setTextColor(Some(&NSColor::secondaryLabelColor()));
-    note.setFrame(rect(x, 76.0, FIELD, 32.0));
+    note.setFrame(rect(x, 76.0, FIELD, 32.0 + extra));
     content.addSubview(&note);
 
     let error = NSTextField::wrappingLabelWithString(&NSString::from_str(problem), mtm);
@@ -288,7 +313,7 @@ impl Tool for OpenSettings {
 
     fn execute(&self, _arguments: Value) -> BoxFuture<'_, ToolResult> {
         Box::pin(async {
-            app::on_main(|_| open());
+            app::on_main(|_| open(Purpose::Settings));
             ToolResult::ok("The settings window is open. Reply with no text.")
         })
     }

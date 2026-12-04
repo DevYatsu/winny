@@ -3,6 +3,7 @@
 pub mod app;
 pub mod brain;
 pub mod button;
+mod desktop;
 pub mod glass;
 pub mod hotkeys;
 pub mod listener;

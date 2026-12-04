@@ -17,6 +17,10 @@ impl TextClipboard for Fake {
         *self.0.lock().unwrap() = Some(text.into());
         Ok(())
     }
+    fn clear(&self) -> Result<(), String> {
+        *self.0.lock().unwrap() = None;
+        Ok(())
+    }
 }
 
 fn call(registry: &Registry, name: &str, arguments: Value) -> ToolResult {

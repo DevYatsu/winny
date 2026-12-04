@@ -9,6 +9,7 @@ use tokio::sync::Mutex;
 use tokio::task::AbortHandle;
 
 use super::app;
+use super::desktop::MacDesktop;
 use crate::adapters::config_file;
 use crate::adapters::openai::{OpenAiClient, TIMEOUT};
 use crate::adapters::tools;
@@ -21,13 +22,13 @@ use crate::core::session::{Input, SessionEvent, SessionId, Step, StepResult};
 struct Live {
     client: Arc<dyn LlmClient>,
     conversation: Arc<Mutex<Conversation>>,
+    tools: Arc<Registry>,
 }
 
 pub struct Brain {
     runtime: Handle,
     live: Option<Live>,
     task: Option<AbortHandle>,
-    tools: Arc<Registry>,
 }
 
 impl Brain {
@@ -43,7 +44,6 @@ impl Brain {
             runtime: handle,
             live: None,
             task: None,
-            tools: Arc::new(tools::standard()),
         })
     }
 
@@ -58,6 +58,7 @@ impl Brain {
                 self.live = Some(Live {
                     client: Arc::new(client),
                     conversation: Arc::new(Mutex::new(Conversation::new(transcript))),
+                    tools: Arc::new(tools::standard(Arc::new(MacDesktop))),
                 });
                 self.advance(session, Vec::new());
             }
@@ -70,16 +71,17 @@ impl Brain {
         let Some(live) = self.live.clone() else {
             return;
         };
-        let tools = self.tools.clone();
         self.spawn(session, async move {
             let mut conversation = live.conversation.lock().await;
             conversation.record(&results);
-            conversation.next(live.client.as_ref(), &tools).await
+            conversation.next(live.client.as_ref(), &live.tools).await
         });
     }
 
     pub fn execute(&mut self, session: SessionId, step: Step) {
-        let tools = self.tools.clone();
+        let Some(tools) = self.live.as_ref().map(|live| live.tools.clone()) else {
+            return;
+        };
         self.spawn(session, async move {
             SessionEvent::ToolFinished(StepResult {
                 result: tools.execute(&step).await,

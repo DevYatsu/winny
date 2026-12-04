@@ -16,6 +16,7 @@ pub trait TextClipboard: Send + Sync {
     /// `None` when the clipboard is empty or holds something other than text.
     fn read(&self) -> Result<Option<String>, String>;
     fn write(&self, text: &str) -> Result<(), String>;
+    fn clear(&self) -> Result<(), String>;
 }
 
 pub struct SystemClipboard;
@@ -32,6 +33,12 @@ impl TextClipboard for SystemClipboard {
     fn write(&self, text: &str) -> Result<(), String> {
         arboard::Clipboard::new()
             .and_then(|mut c| c.set_text(text))
+            .map_err(|e| e.to_string())
+    }
+
+    fn clear(&self) -> Result<(), String> {
+        arboard::Clipboard::new()
+            .and_then(|mut c| c.clear())
             .map_err(|e| e.to_string())
     }
 }

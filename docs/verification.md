@@ -33,3 +33,14 @@ Unit tests cover the HTTP adapter against a local fake server. No real request h
 ## #9 Clipboard tools (end to end)
 
 - [ ] With a real key, "translate my clipboard to French" leaves French text on the clipboard.
+
+## #10 Edit highlighted text
+
+- [ ] "Fix the grammar of what I highlighted" replaces the selection in a native text field (TextEdit).
+- [ ] The same works in a browser text field.
+- [ ] Without Accessibility access, winny says how to grant it.
+- [ ] With nothing highlighted, nothing is pasted.
+- [ ] The previous text on the clipboard is back afterwards.
+- [ ] Switching apps while the model thinks aborts the paste.
+
+Limitation: only text is restored. An image or file on the clipboard is lost when a selection is copied.

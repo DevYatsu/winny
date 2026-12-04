@@ -27,7 +27,7 @@ fn main() {
         let dot = if odd.get() { "." } else { "" };
         renderer.borrow_mut().render(&ViewModel {
             hud: Some(Hud {
-                icon: Icon::Speaker,
+                icon: Icon::Speaker { arcs: 3 },
                 caption: Some(format!("Liquid Glass from Rust{dot}")),
                 accessibility_label: "winny".into(),
             }),

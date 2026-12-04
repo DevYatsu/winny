@@ -7,7 +7,13 @@ use super::session::{SessionController, State};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Icon {
-    Speaker,
+    /// A speaker with `arcs` of its sound waves lit.
+    Speaker {
+        arcs: u8,
+    },
+    Waiting,
+    Check,
+    Warning,
 }
 
 /// The small floating overlay.
@@ -27,12 +33,28 @@ pub struct ViewModel {
 impl ViewModel {
     /// Describes the current session. Idle shows nothing.
     pub fn of(controller: &SessionController) -> Self {
-        let hud = (controller.state() != State::Idle).then(|| Hud {
-            icon: Icon::Speaker,
-            caption: None,
-            accessibility_label: "winny is listening".into(),
-        });
-        Self { hud }
+        let (icon, label) = match controller.state() {
+            State::Idle => return Self::default(),
+            State::Listening => (
+                Icon::Speaker {
+                    arcs: controller.level(),
+                },
+                "winny is listening",
+            ),
+            State::Thinking | State::Executing | State::AwaitingApproval => {
+                (Icon::Waiting, "winny is working")
+            }
+            State::Answer | State::Done => (Icon::Check, "winny is done"),
+            State::Error => (Icon::Warning, "winny failed"),
+        };
+        let caption = (controller.state() == State::Error).then(|| controller.message().to_owned());
+        Self {
+            hud: Some(Hud {
+                icon,
+                caption,
+                accessibility_label: label.into(),
+            }),
+        }
     }
 }
 
@@ -51,7 +73,10 @@ mod tests {
         let mut c = SessionController::new();
         assert_eq!(ViewModel::of(&c), ViewModel::default());
         c.handle(Input::User(UserEvent::Hotkey));
-        assert_eq!(ViewModel::of(&c).hud.map(|h| h.icon), Some(Icon::Speaker));
+        assert_eq!(
+            ViewModel::of(&c).hud.map(|h| h.icon),
+            Some(Icon::Speaker { arcs: 0 })
+        );
         c.handle(Input::User(UserEvent::Escape));
         assert_eq!(ViewModel::of(&c), ViewModel::default());
     }

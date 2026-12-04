@@ -12,6 +12,7 @@ use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
 use objc2_foundation::NSTimer;
 
 use super::hotkeys::Hotkeys;
+use super::listener::Listener;
 use super::log::log;
 use super::render::MacRenderer;
 use crate::core::session::{Effect, Input, SessionController, SessionEvent, SessionId, State};
@@ -20,25 +21,31 @@ use crate::core::view::{Renderer, ViewModel};
 const DONE_SECONDS: f64 = 1.4;
 const ERROR_SECONDS: f64 = 12.0;
 
-struct App {
+pub(super) struct App {
     controller: SessionController,
     renderer: MacRenderer,
     hotkeys: Hotkeys,
+    pub(super) listener: Listener,
 }
 
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
 }
 
-/// Queues an input for the controller. Callable from any thread.
-pub fn post(input: Input) {
+/// Queues work on the main thread. Callable from any thread.
+pub(super) fn on_main(work: impl FnOnce(&mut App) + Send + 'static) {
     DispatchQueue::main().exec_async(move || {
         APP.with(|app| {
             if let Some(app) = app.borrow_mut().as_mut() {
-                app.handle(input);
+                work(app);
             }
         });
     });
+}
+
+/// Queues an input for the controller. Callable from any thread.
+pub fn post(input: Input) {
+    on_main(move |app| app.handle(input));
 }
 
 impl App {
@@ -59,10 +66,10 @@ impl App {
             Effect::RegisterEscape => self.hotkeys.claim_escape(true),
             Effect::UnregisterEscape => self.hotkeys.claim_escape(false),
             Effect::StartDisplayTimer(session, state) => start_display_timer(session, state),
+            Effect::StartListening(session) => self.listener.start(session),
+            Effect::StopListening => self.listener.stop(),
             // These adapters arrive with later slices.
-            Effect::StartListening(_)
-            | Effect::StopListening
-            | Effect::AskModel(..)
+            Effect::AskModel(..)
             | Effect::ExecuteTool(..)
             | Effect::ContinueModel(..)
             | Effect::Cancel(_) => {}
@@ -95,6 +102,7 @@ pub fn run() {
             controller: SessionController::new(),
             renderer: MacRenderer::new(mtm),
             hotkeys: Hotkeys::new(Hotkeys::default_activation()),
+            listener: Listener::default(),
         });
     });
     log!("ready");

@@ -70,6 +70,8 @@ pub enum UserEvent {
 /// Events reported by adapters on behalf of one session.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SessionEvent {
+    /// Number of speaker arcs the current microphone level lights.
+    AudioLevel(u8),
     /// The latest transcript of the whole utterance.
     Transcript(String),
     SilenceAfterSpeech,
@@ -111,6 +113,7 @@ pub enum Effect {
 struct Session {
     id: u64,
     transcript: String,
+    level: u8,
     pending: VecDeque<Step>,
     current: Option<Step>,
     results: Vec<StepResult>,
@@ -153,6 +156,14 @@ impl SessionController {
 
     pub fn transcript(&self) -> &str {
         &self.session.transcript
+    }
+
+    /// Lit speaker arcs. Zero outside Listening.
+    pub fn level(&self) -> u8 {
+        match self.state {
+            State::Listening => self.session.level,
+            _ => 0,
+        }
     }
 
     /// The answer, rejection report or error text.
@@ -220,6 +231,7 @@ impl SessionController {
     fn on_session(&mut self, event: SessionEvent, fx: &mut Vec<Effect>) {
         use State::*;
         match (event, self.state) {
+            (SessionEvent::AudioLevel(level), Listening) => self.session.level = level,
             (SessionEvent::Transcript(text), Listening) => self.session.transcript = text,
             (SessionEvent::SilenceAfterSpeech, Listening) => self.send(fx),
             (SessionEvent::NoSpeechTimeout, Listening) => {

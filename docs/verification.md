@@ -55,7 +55,11 @@ Limitation: only text is restored. An image or file on the clipboard is lost whe
 The layout was checked with an off-screen render in light appearance. Long text opening at its start was fixed and rechecked with the #19 card.
 
 - [ ] A spoken question shows the answer in the bubble.
-- [ ] Showing the bubble and clicking Copy or Close keeps focus in your app.
+- [ ] Showing the bubble and clicking Copy code keeps focus in your app.
+- [ ] An answer without code shows no buttons and no empty strip below the text.
+- [ ] While winny listens for a reply, the bubble is tinted blue with a breathing waveform and "Listening for your reply"; under Reduce Motion the waveform stays still.
+- [ ] After a silence in an open conversation, it shows "Your turn" with a speech bubble until Esc or Option+A.
+- [ ] Under Reduce Transparency the waiting bubble has a blue outline instead of a tint.
 - [ ] Esc closes it. Option+A closes it and starts a new session.
 - [ ] A long answer scrolls.
 - [ ] It stays readable in light and dark mode over any background.
@@ -71,7 +75,7 @@ Unit tests cover the approval and trust rules, hidden characters, output caps an
 - [ ] Clicking Accept or Reject keeps focus in your app.
 - [ ] Each step's output appears before the next card.
 - [ ] A long command shows its start and a visible scroll bar.
-- [ ] Reject shows what ran and what was skipped.
+- [ ] Reject hides winny and runs none of the remaining steps.
 - [ ] Esc stops a running command, such as `sleep 30`.
 
 Accept is ignored for 600 ms after a card appears, so a double click cannot approve the next step.
@@ -133,7 +137,7 @@ Unit tests cover which options are accepted and how the session reacts. Nobody h
 
 Unit tests cover which buttons are accepted. Nobody has seen them in the running app.
 
-- [ ] An answer with a command gets "Copy code" under the block, and it copies only that code.
+- [ ] An answer with a command gets a faint "Copy" button in the top right corner of the block, and it copies only that code.
 - [ ] "Copy …" and "Open …" buttons appear when useful, and Close is always there.
 
 ## Continuous conversation
@@ -162,3 +166,38 @@ Unit tests cover parsing and highlighting. One dark-mode bubble was checked off 
 
 - [ ] A real answer with a title, a list and a code block reads well in light and dark mode.
 - [ ] A long answer opens at its start and scrolls.
+
+## Reply designs, settings and custom windows
+
+Layout previews: `cargo run --example preview_sheets -- <design> <none|listening|paused> <out.png>` and `cargo run --example preview_settings -- <settings|welcome> <out.png>` draw off-screen, without the glass. `HOME=<scratch> cargo run --example check_window` checks a custom window at run time: it must print `"fetch":"blocked","image":"blocked","still_here":true` and the saved data it was given.
+
+- [ ] "What's the weather" style answers use the figure or headline design when they fit.
+- [ ] The settings window opens from "change my API key" and "switch recognition to French", not only from "settings".
+- [ ] Tab moves through the settings fields top to bottom; Return saves and Esc cancels.
+- [ ] "Make me a pomodoro timer" shows a window without taking focus from your app, and "make it red" changes it live.
+- [ ] A checklist window keeps its items after `pkill -x winny` and a restart, and reopens on its own.
+- [ ] Closing a window with its close button keeps it closed at the next launch.
+
+## Computer actions
+
+- [ ] "Open Spotify" opens the app; "open YouTube" opens https://www.youtube.com.
+- [ ] With a YouTube video playing in a browser, "stop the music" pauses it and "continue" resumes it. If MediaRemote is refused on this macOS, both fall back to the play/pause key: note it here.
+- [ ] "Volume to 30", "louder" and "mute" change the volume and say the new level.
+- [ ] "Lock my Mac" locks the screen; "dark mode" switches the appearance after the Automation prompt.
+- [ ] After each of these, winny hides by itself.
+
+## Streaming, approval keys and opening paths
+
+- [ ] With each provider (responses, openai, anthropic), a long answer appears word by word, and the bubble grows downward without jumping.
+- [ ] A streamed answer that ends with a tool call (such as "open Notes") still runs the tool.
+- [ ] Return accepts an approval card once it has been on screen for 1.5 s; Return typed in another app works normally when no card is shown.
+- [ ] Reject hides winny at once, with no report.
+- [ ] "Open the folder Programming in Finder" opens ~/Programming; "open Programming in Visual Studio Code" opens it there.
+- [ ] "Make me a timer app" builds a window, not a shell script.
+- [ ] A step-by-step answer shows a numbered list whose wrapped lines align under the text.
+
+## Audio while listening and the language list
+
+- [ ] With AirPods connected and music playing through them, talking to winny keeps the music clean: the log says "recording from the built-in microphone".
+- [ ] Spotify or Music playing pauses when winny starts listening and resumes when the conversation ends; a player that was paused stays paused.
+- [ ] Settings › Language lists the system and dictation languages; those not downloaded say so.

@@ -75,7 +75,7 @@ Read from `~/Library/Logs/winny.log` and `footprint` while the developer used a 
 ## Limits and latency
 
 - **Maximum recording length:** 60 s. Speech still running then is sent as it stands.
-- **Network timeout:** 60 s per model request.
+- **Network timeout:** 120 s per model request, raised from 60 s so that a model can write a custom window's page in one reply.
 - **Latency target:** the first action or answer within 3 s of the end of speech. 0.75 s of that is the silence that ends a recording. winny logs `first response after N ms`; add 750 ms to N.
 
 ## Still to measure by hand

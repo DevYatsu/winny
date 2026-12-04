@@ -29,27 +29,64 @@ winny runs in the background. It has no Dock icon, no Cmd+Tab entry and no menu 
 | Reply | Just speak: winny listens again after each answer |
 | Resume after a silence | Press Option+A while the answer is still shown |
 | Cancel or close | Press Esc |
-| Open settings | Say "settings", "paramètres", "Einstellungen", "ajustes", and so on |
+| Accept a proposed command | Press Return, or click Accept. Rejecting hides winny. |
+| Open settings | Say "settings", or anything that means it: "change my API key", "switch to French" |
 | Quit | Run `pkill -x winny` in a terminal |
 
-winny's model shapes each answer: a title, a success or warning mark, a narrow or wide panel, and the buttons that suit it.
+While you talk, Spotify and Music pause and resume when the conversation ends. With a Bluetooth headset, winny listens through the Mac's own microphone, so the headset's music never drops to call quality.
+
+Answers appear word by word as the model writes them, and the bubble grows with the text up to most of the screen's height before it scrolls. Wide code and tables widen it.
+
+winny's model shapes each answer: a title, a success or warning mark, a narrow or wide panel, the buttons that suit it, and one of five designs.
+
+| Design | Used for |
+|---|---|
+| Standard | Ordinary text |
+| Headline | An answer in one line, large, with detail below |
+| Figure | One value shown big, such as 21 °C or 3:45 PM, with a caption |
+| Banner | A status or confirmation, marked by a colored bar and symbol |
+| Quote | A quotation, translation or definition, set apart by a bar |
+
+Most answers have no buttons: Esc closes them. A final answer hides by itself once you have had time to read it, unless it holds code.
+
+While winny waits for you to go on, the answer turns blue and says so: a breathing waveform when the microphone is open, a speech bubble when Option+A would resume the conversation.
 
 | Button | What it does |
 |---|---|
-| Copy | Copies the whole answer |
-| Copy code | Sits under one code block and copies only that |
+| Copy | Sits faintly in the top right corner of every code block and copies only that code |
 | Copy … | Copies a value shown in the answer |
 | Open … | Opens a link shown in the answer |
 | Search “…” | Searches the web for exactly what the button says |
 | A suggested answer | Says exactly what the button says |
 | Read aloud | Speaks the answer, with the microphone closed |
-| Close | Always there |
 
 The model cannot add a button that runs a command or approves one.
 
 A conversation continues until winny judges it finished, for example when you say goodbye or after a simple action. The microphone is open only while winny shows that it is listening. Whatever it hears then is sent to the model.
 
-You can ask a question, open a website, work with your clipboard or selected text, control Spotify, or have winny propose shell commands. Every command waits for your approval and shows its exact text first. Selected text needs Accessibility access. Spotify needs Automation access.
+You can ask a question or ask winny to act:
+
+| Ask | What winny does |
+|---|---|
+| "Open Spotify", "open YouTube" | Opens the app, or the website when there is no such app |
+| "Open the folder Programming in Finder" | Finds the folder or file in your home folder and opens it, in the app you name if you name one |
+| "Quit Safari" | Quits the app, which still asks about unsaved work |
+| "Stop the music", "continue", "next song" | Controls whatever is playing, in any app or browser tab |
+| "Volume to 30", "louder", "mute" | Changes the sound volume |
+| "Lock my Mac", "dark mode" | Locks the screen, sleeps the display, or switches the appearance |
+| "Copy this", "fix the selected text" | Works with your clipboard or selected text |
+| "Make me a pomodoro timer" | Builds a window of your own (see below) |
+| "List big files here" | Proposes shell commands, each shown in full and run only once you approve it |
+
+After a simple action, winny hides by itself. Selected text, media keys and locking need Accessibility access. Spotify and dark mode need Automation access.
+
+### Your own windows
+
+Describe an app and winny builds it as a window: a timer, a checklist, notes, a converter. It is a real web app, not a script. It appears at once. Keep talking to change it: "make the buttons bigger", "add a reset button". Each change shows live.
+
+Windows are kept in `~/.config/winny/windows/` and reopen at launch if they were open. A window can save its own data, such as checklist items, and gets it back next time. Ask winny to open, close or delete a window by name. Deleting asks for your approval.
+
+A window cannot reach the network or leave its page. Its only way out is the data it saves in its own folder.
 
 ## Settings
 

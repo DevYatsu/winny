@@ -57,7 +57,8 @@ pub enum Format {
     Exact,
 }
 
-/// The larger panel under the HUD: a heading, scrollable text and buttons.
+/// The panel that replaces the HUD when there is something to read: an
+/// optional heading, scrollable text and buttons.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Sheet {
     pub heading: String,
@@ -92,7 +93,8 @@ impl ViewModel {
             State::Error => (Icon::Warning, "winny failed"),
         };
         let sheet = match controller.state() {
-            State::Answer => Some(bubble("Answer", controller.message(), Format::Markdown)),
+            // The answer speaks for itself: a title would only take room.
+            State::Answer => Some(bubble("", controller.message(), Format::Markdown)),
             State::Error => Some(bubble(
                 "Something went wrong",
                 controller.message(),
@@ -198,7 +200,7 @@ mod tests {
     #[test]
     fn answers_and_errors_use_the_same_bubble() {
         for (event, heading) in [
-            (SessionEvent::ModelAnswer("text".into()), "Answer"),
+            (SessionEvent::ModelAnswer("text".into()), ""),
             (SessionEvent::Failed("text".into()), "Something went wrong"),
         ] {
             let mut c = SessionController::new();

@@ -3,8 +3,7 @@
 use objc2::rc::Retained;
 use objc2::{MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSAccessibility, NSColor, NSControlSize, NSFont, NSScrollView, NSScrollerStyle, NSTextField,
-    NSView,
+    NSAccessibility, NSColor, NSFont, NSScrollView, NSScrollerStyle, NSTextField, NSView,
 };
 use objc2_foundation::{NSPoint, NSSize, NSString};
 
@@ -14,16 +13,16 @@ use super::render::rect;
 use super::rich;
 use crate::core::view::{Format, Sheet, UiAction};
 
-const WIDTH: f64 = 380.0;
-const PADDING: f64 = 20.0;
-const SPACING: f64 = 10.0;
+const WIDTH: f64 = 340.0;
+const PADDING: f64 = 12.0;
+const SPACING: f64 = 8.0;
 /// Longer text scrolls.
-const MAX_BODY: f64 = 320.0;
-const MAX_CONTEXT: f64 = 140.0;
+const MAX_BODY: f64 = 260.0;
+const MAX_CONTEXT: f64 = 80.0;
 const SCROLLER: f64 = 16.0;
-const BUTTON_WIDTH: f64 = 104.0;
-const BUTTON_HEIGHT: f64 = 32.0;
-const RADIUS: f64 = 26.0;
+const BUTTON_WIDTH: f64 = 76.0;
+const BUTTON_HEIGHT: f64 = 24.0;
+const RADIUS: f64 = 18.0;
 
 pub fn view(
     mtm: MainThreadMarker,
@@ -32,7 +31,8 @@ pub fn view(
 ) -> (Retained<NSView>, Vec<ActionButton>) {
     let width = WIDTH - 2.0 * PADDING;
 
-    let heading = label(mtm, &sheet.heading, Style::Heading, width);
+    let heading =
+        (!sheet.heading.is_empty()).then(|| label(mtm, &sheet.heading, Style::Heading, width));
     let context = sheet
         .context
         .as_deref()
@@ -62,19 +62,15 @@ pub fn view(
         }
     };
 
-    let heading_height = heading.frame().size.height;
+    let heading_height = heading
+        .as_ref()
+        .map_or(0.0, |h| h.frame().size.height + SPACING);
     let body_height = body.frame().size.height;
     let context_height = context
         .as_ref()
         .map_or(0.0, |c| c.frame().size.height + SPACING);
-    let height = PADDING
-        + heading_height
-        + SPACING
-        + context_height
-        + body_height
-        + SPACING
-        + BUTTON_HEIGHT
-        + PADDING;
+    let height =
+        PADDING + heading_height + context_height + body_height + SPACING + BUTTON_HEIGHT + PADDING;
 
     let content = NSView::initWithFrame(NSView::alloc(mtm), rect(0.0, 0.0, WIDTH, height));
 
@@ -88,8 +84,10 @@ pub fn view(
         content.addSubview(context);
         y += context_height;
     }
-    heading.setFrameOrigin(NSPoint::new(PADDING, y));
-    content.addSubview(&heading);
+    if let Some(heading) = &heading {
+        heading.setFrameOrigin(NSPoint::new(PADDING, y));
+        content.addSubview(heading);
+    }
 
     let mut buttons = Vec::new();
     let mut x = WIDTH - PADDING;
@@ -99,10 +97,9 @@ pub fn view(
         let made = button(
             mtm,
             spec.label,
-            rect(x, PADDING - 4.0, BUTTON_WIDTH, BUTTON_HEIGHT),
+            rect(x, PADDING, BUTTON_WIDTH, BUTTON_HEIGHT),
             move || on_action(action.clone()),
         );
-        made.view.setControlSize(NSControlSize::Large);
         // Only the button that runs something is tinted.
         if matches!(spec.action, UiAction::Accept(_)) {
             made.view.setBezelColor(Some(&NSColor::systemBlueColor()));

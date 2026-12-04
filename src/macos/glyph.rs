@@ -16,24 +16,24 @@ use crate::core::level::STEPS;
 use crate::core::view::Icon;
 
 /// Side of the square the glyph is centred in.
-pub const SIZE: f64 = 72.0;
+pub const SIZE: f64 = 52.0;
 
-const BAR_WIDTH: f64 = 5.0;
-const BAR_GAP: f64 = 4.0;
-const BAR_TALLEST: f64 = 36.0;
+const BAR_WIDTH: f64 = 4.0;
+const BAR_GAP: f64 = 3.0;
+const BAR_TALLEST: f64 = 24.0;
 /// How far each bar rises relative to the middle one.
 const SHAPE: [f64; 5] = [0.42, 0.72, 1.0, 0.72, 0.42];
 /// Short enough to keep up with the audio buffers.
 const BAR_SECONDS: f64 = 0.12;
 
-const DOT: f64 = 8.0;
-const DOT_GAP: f64 = 6.0;
+const DOT: f64 = 6.0;
+const DOT_GAP: f64 = 4.0;
 const PULSE_SECONDS: f64 = 0.45;
 
-const SYMBOL_POINTS: f64 = 32.0;
+const SYMBOL_POINTS: f64 = 22.0;
 /// The Reduce Motion level indicator: one dot, small when quiet.
-const CALM_QUIET: f64 = 10.0;
-const CALM_SPEAKING: f64 = 24.0;
+const CALM_QUIET: f64 = 8.0;
+const CALM_SPEAKING: f64 = 18.0;
 
 pub struct Glyph {
     pub view: Retained<NSView>,

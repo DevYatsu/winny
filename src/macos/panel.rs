@@ -3,10 +3,13 @@
 use objc2::rc::Retained;
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
-    NSBackingStoreType, NSColor, NSPanel, NSScreen, NSStatusWindowLevel, NSView,
-    NSWindowAnimationBehavior, NSWindowCollectionBehavior, NSWindowStyleMask,
+    NSAnimatablePropertyContainer, NSAnimationContext, NSBackingStoreType, NSColor, NSPanel,
+    NSScreen, NSStatusWindowLevel, NSView, NSWindowAnimationBehavior, NSWindowCollectionBehavior,
+    NSWindowStyleMask, NSWorkspace,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize};
+
+const FADE_SECONDS: f64 = 0.14;
 
 define_class!(
     // SAFETY: NSPanel allows subclassing, and the class has no `Drop`.
@@ -62,34 +65,37 @@ impl FloatingPanel {
         panel.setOpaque(false);
         panel.setBackgroundColor(Some(&NSColor::clearColor()));
         panel.setHasShadow(true);
-        // No appearance animation, which also respects Reduce Motion.
+        // The system animation is off; `show` fades in unless motion is reduced.
         panel.setAnimationBehavior(NSWindowAnimationBehavior::None);
         Self { panel }
     }
 
     /// Replaces the content and shows the panel in the middle of the active
-    /// screen, with its top edge `top` points above the vertical centre.
-    pub fn show(&self, content: &NSView, top: f64) {
-        self.place(content.frame().size, top);
-        self.panel.setContentView(Some(content));
-        // `makeKeyAndOrderFront` would steal focus; this call does not.
-        self.panel.orderFrontRegardless();
-    }
-
-    /// Moves a panel without replacing its content.
-    pub fn move_to(&self, top: f64) {
-        self.place(self.panel.frame().size, top);
-    }
-
-    fn place(&self, size: NSSize, top: f64) {
+    /// screen.
+    pub fn show(&self, content: &NSView) {
+        let size = content.frame().size;
         if let Some(screen) = NSScreen::mainScreen(self.panel.mtm()) {
             let area = screen.visibleFrame();
             let origin = NSPoint::new(
                 area.origin.x + (area.size.width - size.width) / 2.0,
-                area.origin.y + area.size.height / 2.0 + top - size.height,
+                area.origin.y + (area.size.height - size.height) / 2.0,
             );
             self.panel
                 .setFrame_display(NSRect::new(origin, size), false);
+        }
+        self.panel.setContentView(Some(content));
+        let appearing = !self.panel.isVisible()
+            && !NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion();
+        if appearing {
+            self.panel.setAlphaValue(0.0);
+        }
+        // `makeKeyAndOrderFront` would steal focus; this call does not.
+        self.panel.orderFrontRegardless();
+        if appearing {
+            NSAnimationContext::beginGrouping();
+            NSAnimationContext::currentContext().setDuration(FADE_SECONDS);
+            self.panel.animator().setAlphaValue(1.0);
+            NSAnimationContext::endGrouping();
         }
     }
 

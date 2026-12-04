@@ -21,8 +21,8 @@ use crate::core::markdown::{self, Block, Style};
 const TEXT_POINTS: f64 = 13.0;
 const CODE_POINTS: f64 = 12.0;
 const LINE_SPACING: f64 = 2.5;
-const BLOCK_SPACING: f64 = 10.0;
-const CODE_PADDING: f64 = 10.0;
+const BLOCK_SPACING: f64 = 6.0;
+const CODE_PADDING: f64 = 8.0;
 const CODE_RADIUS: f64 = 8.0;
 
 define_class!(

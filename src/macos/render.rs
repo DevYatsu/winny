@@ -2,7 +2,7 @@
 
 use objc2::rc::Retained;
 use objc2::{MainThreadMarker, MainThreadOnly};
-use objc2_app_kit::{NSColor, NSFont, NSTextField, NSView};
+use objc2_app_kit::{NSColor, NSFont, NSScreen, NSTextField, NSView};
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 
 use super::button::ActionButton;
@@ -18,6 +18,8 @@ const HUD_RADIUS: f64 = HUD_SIZE / 2.0;
 const CAPTION_PADDING: f64 = 24.0;
 /// Space between the HUD and the sheet.
 const GAP: f64 = 10.0;
+/// Space kept free under a tall sheet.
+const MARGIN: f64 = 16.0;
 
 pub struct MacRenderer {
     mtm: MainThreadMarker,
@@ -25,6 +27,9 @@ pub struct MacRenderer {
     shown: ViewModel,
     /// The glyph on screen, kept to move it without rebuilding the panel.
     glyph: Option<Glyph>,
+    /// How far the HUD sits above the middle of the screen, to make room for a
+    /// tall sheet under it.
+    lift: f64,
     sheet: FloatingPanel,
     /// Keeps the sheet's button targets alive while it is on screen.
     buttons: Vec<ActionButton>,
@@ -38,6 +43,7 @@ impl MacRenderer {
             hud: FloatingPanel::new(mtm),
             shown: ViewModel::default(),
             glyph: None,
+            lift: 0.0,
             sheet: FloatingPanel::new(mtm),
             buttons: Vec::new(),
             on_action,
@@ -48,22 +54,38 @@ impl MacRenderer {
         match sheet {
             Some(sheet) => {
                 let (content, buttons) = sheet::view(self.mtm, sheet, self.on_action);
-                self.sheet.show(&content, HUD_SIZE + GAP);
+                self.lift = lift(self.mtm, content.frame().size.height);
+                self.sheet.show(&content, self.lift - HUD_SIZE / 2.0 - GAP);
                 self.buttons = buttons;
             }
             None => {
+                self.lift = 0.0;
                 self.sheet.hide();
                 self.buttons.clear();
             }
         }
     }
 
+    fn hud_top(&self) -> f64 {
+        self.lift + HUD_SIZE / 2.0
+    }
+
     fn render_hud(&mut self, hud: &Hud) {
         let (content, glyph) = hud_view(self.mtm, hud);
-        self.hud
-            .show(&glass::background(self.mtm, &content, HUD_RADIUS), 0.0);
+        self.hud.show(
+            &glass::background(self.mtm, &content, HUD_RADIUS),
+            self.hud_top(),
+        );
         self.glyph = Some(glyph);
     }
+}
+
+/// The HUD stays in the middle unless a sheet would not fit below it.
+fn lift(mtm: MainThreadMarker, sheet_height: f64) -> f64 {
+    let below = HUD_SIZE / 2.0 + GAP + sheet_height + MARGIN;
+    NSScreen::mainScreen(mtm).map_or(0.0, |screen| {
+        (below - screen.visibleFrame().size.height / 2.0).max(0.0)
+    })
 }
 
 /// The HUD content, without its background.
@@ -122,6 +144,9 @@ impl Renderer for MacRenderer {
         }
         if view.sheet != self.shown.sheet {
             self.render_sheet(view.sheet.as_ref());
+            if self.hud.is_visible() {
+                self.hud.move_to(self.hud_top());
+            }
         }
         self.shown = view.clone();
     }

@@ -108,3 +108,4 @@ The HUD is a circle with its own shape per state: a five-bar waveform (listening
 
 - [ ] The bars move smoothly and the dots pulse in the running app.
 - [ ] The round Liquid Glass background looks right over your desktop.
+- [ ] The HUD appears in the middle of the screen, with cards and answers under it. It moves up only for a sheet too tall to fit below.

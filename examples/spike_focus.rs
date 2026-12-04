@@ -39,7 +39,7 @@ mod spike {
             if self.panel.is_visible() {
                 self.panel.hide();
             } else {
-                self.panel.show(&self.content, 0.0);
+                self.panel.show(&self.content, 36.0);
             }
             report(why, &self.panel);
         }

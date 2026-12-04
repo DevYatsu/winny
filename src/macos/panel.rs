@@ -31,9 +31,6 @@ define_class!(
     }
 );
 
-/// Margin between the panel and the edges of the visible screen area.
-const MARGIN: f64 = 16.0;
-
 pub struct FloatingPanel {
     panel: Retained<Panel>,
 }
@@ -70,23 +67,30 @@ impl FloatingPanel {
         Self { panel }
     }
 
-    /// Replaces the content and places the panel in the top-right corner of
-    /// the active screen, `top` points below the menu bar.
+    /// Replaces the content and shows the panel in the middle of the active
+    /// screen, with its top edge `top` points above the vertical centre.
     pub fn show(&self, content: &NSView, top: f64) {
-        let size = content.frame().size;
-        let mtm = self.panel.mtm();
-        if let Some(screen) = NSScreen::mainScreen(mtm) {
+        self.place(content.frame().size, top);
+        self.panel.setContentView(Some(content));
+        // `makeKeyAndOrderFront` would steal focus; this call does not.
+        self.panel.orderFrontRegardless();
+    }
+
+    /// Moves a panel without replacing its content.
+    pub fn move_to(&self, top: f64) {
+        self.place(self.panel.frame().size, top);
+    }
+
+    fn place(&self, size: NSSize, top: f64) {
+        if let Some(screen) = NSScreen::mainScreen(self.panel.mtm()) {
             let area = screen.visibleFrame();
             let origin = NSPoint::new(
-                area.origin.x + area.size.width - size.width - MARGIN,
-                area.origin.y + area.size.height - size.height - MARGIN - top,
+                area.origin.x + (area.size.width - size.width) / 2.0,
+                area.origin.y + area.size.height / 2.0 + top - size.height,
             );
             self.panel
                 .setFrame_display(NSRect::new(origin, size), false);
         }
-        self.panel.setContentView(Some(content));
-        // `makeKeyAndOrderFront` would steal focus; this call does not.
-        self.panel.orderFrontRegardless();
     }
 
     pub fn hide(&self) {

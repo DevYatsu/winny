@@ -1,6 +1,7 @@
 //! One test per cell of the event table in the Technical Notes.
 
 use super::*;
+use crate::core::tool::{Risk, ToolResult};
 
 const ALL: [State; 8] = [
     State::Idle,
@@ -20,6 +21,7 @@ fn request(call_id: &str, needs_approval: bool) -> ToolRequest {
         arguments: "{}".into(),
         title: call_id.into(),
         input: "{}".into(),
+        risk: Risk::Read,
         needs_approval,
     }
 }
@@ -27,8 +29,7 @@ fn request(call_id: &str, needs_approval: bool) -> ToolRequest {
 fn result(call_id: &str) -> StepResult {
     StepResult {
         call_id: call_id.into(),
-        ok: true,
-        content: "out".into(),
+        result: ToolResult::ok("out"),
     }
 }
 

@@ -11,9 +11,11 @@ use tokio::task::AbortHandle;
 use super::app;
 use crate::adapters::config_file;
 use crate::adapters::openai::{OpenAiClient, TIMEOUT};
+use crate::adapters::tools;
 use crate::core::agent::Conversation;
 use crate::core::llm::LlmClient;
-use crate::core::session::{Input, SessionEvent, SessionId};
+use crate::core::registry::Registry;
+use crate::core::session::{Input, SessionEvent, SessionId, Step, StepResult};
 
 #[derive(Clone)]
 struct Live {
@@ -25,6 +27,7 @@ pub struct Brain {
     runtime: Handle,
     live: Option<Live>,
     task: Option<AbortHandle>,
+    tools: Arc<Registry>,
 }
 
 impl Brain {
@@ -40,6 +43,7 @@ impl Brain {
             runtime: handle,
             live: None,
             task: None,
+            tools: Arc::new(tools::standard()),
         })
     }
 
@@ -55,29 +59,48 @@ impl Brain {
                     client: Arc::new(client),
                     conversation: Arc::new(Mutex::new(Conversation::new(transcript))),
                 });
-                self.advance(session);
+                self.advance(session, Vec::new());
             }
             Err(message) => app::post(Input::Session(session, SessionEvent::Failed(message))),
         }
     }
 
-    fn advance(&mut self, session: SessionId) {
+    /// Returns tool results to the model and waits for its next turn.
+    pub fn advance(&mut self, session: SessionId, results: Vec<StepResult>) {
         let Some(live) = self.live.clone() else {
             return;
         };
+        let tools = self.tools.clone();
+        self.spawn(session, async move {
+            let mut conversation = live.conversation.lock().await;
+            conversation.record(&results);
+            conversation.next(live.client.as_ref(), &tools).await
+        });
+    }
+
+    pub fn execute(&mut self, session: SessionId, step: Step) {
+        let tools = self.tools.clone();
+        self.spawn(session, async move {
+            SessionEvent::ToolFinished(StepResult {
+                result: tools.execute(&step).await,
+                call_id: step.request.call_id,
+            })
+        });
+    }
+
+    /// At most one request or tool runs at a time, so one handle is enough.
+    fn spawn(
+        &mut self,
+        session: SessionId,
+        work: impl Future<Output = SessionEvent> + Send + 'static,
+    ) {
         let task = self.runtime.spawn(async move {
-            let event = live
-                .conversation
-                .lock()
-                .await
-                .next(live.client.as_ref())
-                .await;
-            app::post(Input::Session(session, event));
+            app::post(Input::Session(session, work.await));
         });
         self.task = Some(task.abort_handle());
     }
 
-    /// Drops the in-flight request.
+    /// Drops the in-flight request or tool.
     pub fn cancel(&mut self) {
         if let Some(task) = self.task.take() {
             task.abort();

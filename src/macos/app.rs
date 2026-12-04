@@ -76,8 +76,11 @@ impl App {
             Effect::StopListening => self.listener.stop(),
             Effect::AskModel(session, transcript) => self.brain.ask(session, transcript),
             Effect::Cancel(_) => self.brain.cancel(),
-            // These adapters arrive with later slices.
-            Effect::ExecuteTool(..) | Effect::ContinueModel(..) => {}
+            Effect::ExecuteTool(session, step) => {
+                log!("running {}: {}", step.request.tool, step.request.title);
+                self.brain.execute(session, step);
+            }
+            Effect::ContinueModel(session, results) => self.brain.advance(session, results),
         }
     }
 }

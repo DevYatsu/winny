@@ -25,3 +25,7 @@ Unit tests cover the HTTP adapter against a local fake server. No real request h
 
 - [ ] With a real key, a spoken question logs a reply.
 - [ ] The spinner animates while the model thinks, and Esc still works.
+
+## #8 Tool loop and open_url (end to end)
+
+- [ ] With a real key, saying "open github.com" opens the page in the default browser.

@@ -6,6 +6,8 @@
 
 use std::collections::VecDeque;
 
+use super::tool::{Risk, ToolResult};
+
 /// Identifies one session. Adapters echo it back on every event they send,
 /// which lets the controller drop events from a cancelled session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -40,6 +42,7 @@ pub struct ToolRequest {
     pub title: String,
     /// The exact input the user sees before approving.
     pub input: String,
+    pub risk: Risk,
     pub needs_approval: bool,
 }
 
@@ -52,8 +55,7 @@ pub struct Step {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StepResult {
     pub call_id: String,
-    pub ok: bool,
-    pub content: String,
+    pub result: ToolResult,
 }
 
 /// Events caused directly by the user.

@@ -47,7 +47,11 @@ impl ViewModel {
             State::Answer | State::Done => (Icon::Check, "winny is done"),
             State::Error => (Icon::Warning, "winny failed"),
         };
-        let caption = (controller.state() == State::Error).then(|| controller.message().to_owned());
+        let caption = match controller.state() {
+            State::Error => Some(controller.message().to_owned()),
+            State::Executing => controller.current_step().map(|s| s.request.title.clone()),
+            _ => None,
+        };
         Self {
             hud: Some(Hud {
                 icon,

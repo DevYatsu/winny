@@ -2,3 +2,4 @@
 
 pub mod config_file;
 pub mod openai;
+pub mod tools;

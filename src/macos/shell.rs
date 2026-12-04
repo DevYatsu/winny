@@ -8,6 +8,7 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
 
 use crate::core::llm::BoxFuture;
+use crate::core::shell_allowlist;
 use crate::core::tool::{Declaration, Preview, Risk, Tool, ToolResult};
 
 const TIMEOUT: Duration = Duration::from_secs(60);
@@ -93,10 +94,11 @@ impl Tool for RunCommand {
     }
 
     fn description(&self) -> &'static str {
-        "Run one zsh command from the user's home directory. The user approves each command. \
-         Each call is a new shell, so `cd` does not carry over. For a multi-step task, call \
-         this once per step. Not for building apps, tools or windows the user asks for: \
-         those are web apps made with write_window."
+        "Run one zsh command from the user's home directory. Safe read-only commands (such as \
+         date, ls, find without destructive flags, mdfind, git status) run right away; other \
+         commands ask the user for approval. Each call is a new shell, so `cd` does not carry \
+         over. For a multi-step task, call this once per step. Not for building apps, tools or \
+         windows the user asks for: those are web apps made with write_window."
     }
 
     fn parameters_schema(&self) -> Value {
@@ -116,6 +118,11 @@ impl Tool for RunCommand {
             always_needs_approval: true,
             reads_untrusted: true,
         }
+    }
+
+    fn needs_approval(&self, arguments: &Value) -> bool {
+        let command = arguments["command"].as_str().unwrap_or_default();
+        !shell_allowlist::is_safe_read_only(command)
     }
 
     fn preview(&self, arguments: &Value) -> Preview {
@@ -153,6 +160,10 @@ mod tests {
         let d = RunCommand.declaration();
         assert!(d.always_needs_approval && d.reads_untrusted);
         assert_eq!(d.risk, Risk::External);
+        assert!(!RunCommand.needs_approval(&json!({"command": "date"})));
+        assert!(!RunCommand.needs_approval(&json!({"command": "find . -name '*.rs'"})));
+        assert!(RunCommand.needs_approval(&json!({"command": "find . -delete"})));
+        assert!(RunCommand.needs_approval(&json!({"command": "rm -rf /tmp/x"})));
     }
 
     #[test]

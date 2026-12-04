@@ -16,6 +16,7 @@ pub mod schema;
 pub mod secrets;
 pub mod session;
 pub mod settings;
+pub mod shell_allowlist;
 pub mod tool;
 pub mod view;
 pub mod windows;

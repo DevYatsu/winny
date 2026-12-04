@@ -99,6 +99,10 @@ pub trait Tool: Send + Sync {
     /// JSON Schema of the arguments, within the subset in [`super::schema`].
     fn parameters_schema(&self) -> Value;
     fn declaration(&self) -> Declaration;
+    /// Whether this specific call requires user approval before running.
+    fn needs_approval(&self, _arguments: &Value) -> bool {
+        self.declaration().always_needs_approval
+    }
     /// Called only with arguments that match the schema.
     fn preview(&self, arguments: &Value) -> Preview;
     /// Called only with arguments that match the schema. Dropping the future

@@ -49,7 +49,7 @@ impl Registry {
                         preview.title,
                         preview.input,
                         declaration.risk,
-                        declaration.always_needs_approval,
+                        tool.needs_approval(&arguments),
                         declaration.reads_untrusted,
                     )
                 }

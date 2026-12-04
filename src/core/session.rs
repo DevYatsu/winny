@@ -1,0 +1,374 @@
+//! The session controller: the only owner of the session state machine.
+//!
+//! Adapters send it [`Input`]s and perform the [`Effect`]s it returns. It is a
+//! pure state machine, so it needs no OS, clock or thread to be tested.
+//! A session is one trip from Idle back to Idle.
+
+use std::collections::VecDeque;
+
+/// Identifies one session. Adapters echo it back on every event they send,
+/// which lets the controller drop events from a cancelled session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct SessionId(pub u64);
+
+/// Identifies one proposed step. An approval is valid for exactly one id, so a
+/// changed step (which gets a new id) needs a new approval.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct StepId(pub u64);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum State {
+    Idle,
+    Listening,
+    Thinking,
+    AwaitingApproval,
+    Executing,
+    Answer,
+    Done,
+    Error,
+}
+
+/// A tool call as the model proposed it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ToolRequest {
+    /// Correlates the result with the model's call.
+    pub call_id: String,
+    pub tool: String,
+    /// Raw arguments, passed to the tool unchanged.
+    pub arguments: String,
+    /// Short human-readable name of the action.
+    pub title: String,
+    /// The exact input the user sees before approving.
+    pub input: String,
+    pub needs_approval: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Step {
+    pub id: StepId,
+    pub request: ToolRequest,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StepResult {
+    pub call_id: String,
+    pub ok: bool,
+    pub content: String,
+}
+
+/// Events caused directly by the user.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UserEvent {
+    /// Option+A.
+    Hotkey,
+    Escape,
+    Accept(StepId),
+    Reject(StepId),
+    Close,
+}
+
+/// Events reported by adapters on behalf of one session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SessionEvent {
+    /// The latest transcript of the whole utterance.
+    Transcript(String),
+    SilenceAfterSpeech,
+    NoSpeechTimeout,
+    ModelAnswer(String),
+    ModelDone,
+    /// One model turn. Several requests form a step-by-step plan.
+    ModelToolRequests(Vec<ToolRequest>),
+    ToolFinished(StepResult),
+    /// A failure or timeout. The message says what failed and what to do.
+    Failed(String),
+    DisplayTimerElapsed,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Input {
+    User(UserEvent),
+    Session(SessionId, SessionEvent),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Effect {
+    /// Esc is claimed only while a session exists.
+    RegisterEscape,
+    UnregisterEscape,
+    StartListening(SessionId),
+    StopListening,
+    /// Start a conversation with the transcript.
+    AskModel(SessionId, String),
+    ExecuteTool(SessionId, Step),
+    /// Return the results of the last model turn and ask for the next one.
+    ContinueModel(SessionId, Vec<StepResult>),
+    /// Abort the in-flight model request and any running tool.
+    Cancel(SessionId),
+    StartDisplayTimer(SessionId, State),
+}
+
+#[derive(Default)]
+struct Session {
+    id: u64,
+    transcript: String,
+    pending: VecDeque<Step>,
+    current: Option<Step>,
+    results: Vec<StepResult>,
+    /// Titles of the steps that ran, for the report after a rejection.
+    ran: Vec<String>,
+    message: String,
+}
+
+pub struct SessionController {
+    state: State,
+    session: Session,
+    last_session: u64,
+    last_step: u64,
+}
+
+impl Default for SessionController {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SessionController {
+    pub fn new() -> Self {
+        Self {
+            state: State::Idle,
+            session: Session::default(),
+            last_session: 0,
+            last_step: 0,
+        }
+    }
+
+    pub fn state(&self) -> State {
+        self.state
+    }
+
+    /// `None` while Idle.
+    pub fn session_id(&self) -> Option<SessionId> {
+        (self.state != State::Idle).then_some(SessionId(self.session.id))
+    }
+
+    pub fn transcript(&self) -> &str {
+        &self.session.transcript
+    }
+
+    /// The answer, rejection report or error text.
+    pub fn message(&self) -> &str {
+        &self.session.message
+    }
+
+    /// The step awaiting approval or executing.
+    pub fn current_step(&self) -> Option<&Step> {
+        self.session.current.as_ref()
+    }
+
+    /// Result of the most recent step in the current plan.
+    pub fn last_result(&self) -> Option<&StepResult> {
+        self.session.results.last()
+    }
+
+    pub fn handle(&mut self, input: Input) -> Vec<Effect> {
+        let mut effects = Vec::new();
+        match input {
+            Input::User(event) => self.on_user(event, &mut effects),
+            Input::Session(id, event) => {
+                if self.session_id() == Some(id) {
+                    self.on_session(event, &mut effects);
+                }
+            }
+        }
+        effects
+    }
+
+    fn on_user(&mut self, event: UserEvent, fx: &mut Vec<Effect>) {
+        use State::*;
+        match (event, self.state) {
+            (UserEvent::Hotkey, Idle) => {
+                fx.push(Effect::RegisterEscape);
+                self.begin(fx);
+            }
+            (UserEvent::Hotkey, Listening) => self.send(fx),
+            // Escape stays registered across "close, then Listening".
+            (UserEvent::Hotkey, Answer | Done | Error) => self.begin(fx),
+            (UserEvent::Hotkey, Thinking | AwaitingApproval | Executing) => {}
+
+            (UserEvent::Escape, Idle) => {}
+            (UserEvent::Escape, Listening) => {
+                fx.push(Effect::StopListening);
+                self.end(fx);
+            }
+            // Rejecting all steps is implied: the session and its queue end.
+            (UserEvent::Escape, Thinking | AwaitingApproval | Executing) => {
+                fx.push(Effect::Cancel(SessionId(self.session.id)));
+                self.end(fx);
+            }
+            (UserEvent::Escape | UserEvent::Close, Answer | Done | Error) => self.end(fx),
+
+            (UserEvent::Accept(id), AwaitingApproval) if self.is_current(id) => {
+                self.execute(fx);
+            }
+            (UserEvent::Reject(id), AwaitingApproval) if self.is_current(id) => {
+                self.reject(fx);
+            }
+            (UserEvent::Accept(_) | UserEvent::Reject(_) | UserEvent::Close, _) => {}
+        }
+    }
+
+    fn on_session(&mut self, event: SessionEvent, fx: &mut Vec<Effect>) {
+        use State::*;
+        match (event, self.state) {
+            (SessionEvent::Transcript(text), Listening) => self.session.transcript = text,
+            (SessionEvent::SilenceAfterSpeech, Listening) => self.send(fx),
+            (SessionEvent::NoSpeechTimeout, Listening) => {
+                fx.push(Effect::StopListening);
+                self.end(fx);
+            }
+            (SessionEvent::ModelAnswer(text), Thinking) => self.show(Answer, text, fx),
+            (SessionEvent::ModelDone, Thinking) => self.show(Done, String::new(), fx),
+            (SessionEvent::ModelToolRequests(requests), Thinking) => self.plan(requests, fx),
+            (SessionEvent::ToolFinished(result), Executing) => self.finish_step(result, fx),
+            (SessionEvent::Failed(message), Listening | Thinking | Executing) => {
+                if self.state == Listening {
+                    fx.push(Effect::StopListening);
+                } else {
+                    fx.push(Effect::Cancel(SessionId(self.session.id)));
+                }
+                self.session.pending.clear();
+                self.session.current = None;
+                self.show(Error, message, fx);
+            }
+            (SessionEvent::DisplayTimerElapsed, Answer | Done | Error) => self.end(fx),
+            _ => {}
+        }
+    }
+
+    fn begin(&mut self, fx: &mut Vec<Effect>) {
+        self.last_session += 1;
+        self.session = Session {
+            id: self.last_session,
+            ..Session::default()
+        };
+        self.state = State::Listening;
+        fx.push(Effect::StartListening(SessionId(self.session.id)));
+    }
+
+    fn end(&mut self, fx: &mut Vec<Effect>) {
+        self.state = State::Idle;
+        self.session = Session::default();
+        fx.push(Effect::UnregisterEscape);
+    }
+
+    fn send(&mut self, fx: &mut Vec<Effect>) {
+        fx.push(Effect::StopListening);
+        let text = self.session.transcript.trim().to_owned();
+        if text.is_empty() {
+            self.end(fx);
+        } else {
+            self.state = State::Thinking;
+            fx.push(Effect::AskModel(SessionId(self.session.id), text));
+        }
+    }
+
+    fn show(&mut self, state: State, message: String, fx: &mut Vec<Effect>) {
+        self.state = state;
+        self.session.message = message;
+        fx.push(Effect::StartDisplayTimer(SessionId(self.session.id), state));
+    }
+
+    fn plan(&mut self, requests: Vec<ToolRequest>, fx: &mut Vec<Effect>) {
+        if requests.is_empty() {
+            return self.show(State::Done, String::new(), fx);
+        }
+        self.session.results.clear();
+        for request in requests {
+            self.last_step += 1;
+            self.session.pending.push_back(Step {
+                id: StepId(self.last_step),
+                request,
+            });
+        }
+        self.advance(fx);
+    }
+
+    /// Moves to the next queued step, or hands the results back to the model.
+    fn advance(&mut self, fx: &mut Vec<Effect>) {
+        match self.session.pending.pop_front() {
+            Some(step) => {
+                let needs_approval = step.request.needs_approval;
+                self.session.current = Some(step);
+                if needs_approval {
+                    self.state = State::AwaitingApproval;
+                } else {
+                    self.execute(fx);
+                }
+            }
+            None => {
+                self.session.current = None;
+                self.state = State::Thinking;
+                // The results stay readable until the next plan replaces them.
+                fx.push(Effect::ContinueModel(
+                    SessionId(self.session.id),
+                    self.session.results.clone(),
+                ));
+            }
+        }
+    }
+
+    fn execute(&mut self, fx: &mut Vec<Effect>) {
+        if let Some(step) = &self.session.current {
+            self.state = State::Executing;
+            fx.push(Effect::ExecuteTool(
+                SessionId(self.session.id),
+                step.clone(),
+            ));
+        }
+    }
+
+    fn finish_step(&mut self, result: StepResult, fx: &mut Vec<Effect>) {
+        let Some(step) = &self.session.current else {
+            return;
+        };
+        // A late result of an earlier step must not complete this one.
+        if step.request.call_id != result.call_id {
+            return;
+        }
+        self.session.ran.push(step.request.title.clone());
+        self.session.results.push(result);
+        self.advance(fx);
+    }
+
+    fn reject(&mut self, fx: &mut Vec<Effect>) {
+        let skipped: Vec<String> = self
+            .session
+            .current
+            .take()
+            .into_iter()
+            .chain(self.session.pending.drain(..))
+            .map(|step| step.request.title)
+            .collect();
+        let report = format!(
+            "Rejected.\nRan: {}\nSkipped: {}",
+            list(&self.session.ran),
+            list(&skipped)
+        );
+        self.show(State::Answer, report, fx);
+    }
+
+    fn is_current(&self, id: StepId) -> bool {
+        self.session.current.as_ref().is_some_and(|s| s.id == id)
+    }
+}
+
+fn list(items: &[String]) -> String {
+    if items.is_empty() {
+        "nothing".to_owned()
+    } else {
+        items.join(", ")
+    }
+}
+
+#[cfg(test)]
+mod tests;

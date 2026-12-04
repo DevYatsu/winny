@@ -25,3 +25,11 @@ objc2-avf-audio = "0.3.2"
 objc2-foundation = "0.3.2"
 objc2-quartz-core = "0.3.2"
 objc2-speech = "0.3.2"
+
+# Chosen from measurements in docs/measurements.md: less than half the default
+# binary size at the same idle memory.
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true

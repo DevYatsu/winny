@@ -37,6 +37,8 @@ pub(super) struct App {
     hotkeys: Hotkeys,
     pub(super) listener: Listener,
     brain: Brain,
+    /// When the pending request went to the model, until its first response.
+    asked: Option<Instant>,
     /// The step whose approval card is on screen, and since when.
     card: Option<(StepId, Instant)>,
 }
@@ -63,6 +65,18 @@ pub fn post(input: Input) {
 
 impl App {
     fn handle(&mut self, input: Input) {
+        if matches!(
+            input,
+            Input::Session(
+                _,
+                SessionEvent::ModelAnswer(_)
+                    | SessionEvent::ModelDone
+                    | SessionEvent::ModelToolRequests(_)
+            )
+        ) && let Some(asked) = self.asked.take()
+        {
+            log!("first response after {} ms", asked.elapsed().as_millis());
+        }
         let before = self.controller.state();
         for effect in self.controller.handle(input) {
             self.perform(effect);
@@ -99,7 +113,10 @@ impl App {
             },
             Effect::StopListening => self.listener.stop(),
             Effect::PlayChime(chime) => sound::play(chime),
-            Effect::AskModel(session, transcript) => self.brain.ask(session, transcript),
+            Effect::AskModel(session, transcript) => {
+                self.asked = Some(Instant::now());
+                self.brain.ask(session, transcript);
+            }
             Effect::Cancel(_) => self.brain.cancel(),
             Effect::ExecuteTool(session, step) => {
                 log!("running {}: {}", step.request.tool, step.request.title);
@@ -177,6 +194,7 @@ pub fn run() {
             )),
             listener: Listener::default(),
             brain,
+            asked: None,
             card: None,
         });
     });

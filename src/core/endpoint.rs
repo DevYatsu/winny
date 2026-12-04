@@ -8,6 +8,8 @@ use std::time::{Duration, Instant};
 pub const SILENCE: Duration = Duration::from_millis(750);
 /// How long to wait for the first words.
 pub const NO_SPEECH: Duration = Duration::from_secs(6);
+/// Longest recording. Speech that is still going is sent as it stands.
+pub const MAX_RECORDING: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Verdict {
@@ -48,8 +50,9 @@ impl Endpointer {
         if self.decided {
             return None;
         }
+        let too_long = now.duration_since(self.started) >= MAX_RECORDING;
         let verdict = match self.last_change {
-            Some(at) if now.duration_since(at) >= SILENCE => Verdict::Commit,
+            Some(at) if too_long || now.duration_since(at) >= SILENCE => Verdict::Commit,
             None if now.duration_since(self.started) >= NO_SPEECH => Verdict::NoSpeech,
             _ => return None,
         };
@@ -92,5 +95,21 @@ mod tests {
         e.heard(t0 + 100 * MS, "  ");
         assert_eq!(e.tick(t0 + NO_SPEECH - MS), None);
         assert_eq!(e.tick(t0 + NO_SPEECH), Some(Verdict::NoSpeech));
+    }
+
+    #[test]
+    fn unbroken_speech_is_sent_at_the_maximum_length() {
+        let t0 = Instant::now();
+        let mut e = Endpointer::new(t0);
+        let mut t = t0;
+        let mut words = String::new();
+        while t < t0 + MAX_RECORDING - 500 * MS {
+            words.push_str(" word");
+            e.heard(t, &words);
+            assert_eq!(e.tick(t), None);
+            t += 500 * MS;
+        }
+        e.heard(t0 + MAX_RECORDING, "the last word");
+        assert_eq!(e.tick(t0 + MAX_RECORDING), Some(Verdict::Commit));
     }
 }

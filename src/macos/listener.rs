@@ -152,6 +152,30 @@ fn fail(session: SessionId, message: String) {
     app::post(Input::Session(session, SessionEvent::Failed(message)));
 }
 
+/// The languages this Mac can recognize without a server, as tags and names
+/// in the user's language, sorted by name.
+pub fn on_device_languages() -> Vec<(String, String)> {
+    let current = NSLocale::currentLocale();
+    // SAFETY: plain initializer and property reads.
+    let mut languages: Vec<(String, String)> = unsafe { SFSpeechRecognizer::supportedLocales() }
+        .iter()
+        .filter(|locale| {
+            // SAFETY: as above.
+            unsafe {
+                SFSpeechRecognizer::initWithLocale(SFSpeechRecognizer::alloc(), locale)
+                    .is_some_and(|r| r.supportsOnDeviceRecognition())
+            }
+        })
+        .map(|locale| {
+            let tag = locale.localeIdentifier();
+            let name = current.localizedStringForLocaleIdentifier(&tag).to_string();
+            (tag.to_string(), name)
+        })
+        .collect();
+    languages.sort_by(|a, b| a.1.cmp(&b.1));
+    languages
+}
+
 /// A recognizer that is guaranteed to work without sending audio anywhere.
 fn on_device_recognizer(language: Option<&str>) -> Result<Retained<SFSpeechRecognizer>, String> {
     let tag = match language {

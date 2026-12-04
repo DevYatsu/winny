@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 use super::app;
 use super::button::{ActionButton, button};
 use super::keychain::Keychain;
+use super::listener;
 use super::log::log;
 use super::render::rect;
 use crate::adapters::config_file;
@@ -40,7 +41,9 @@ struct Controls {
     endpoint: Retained<NSTextField>,
     model: Retained<NSTextField>,
     key: Retained<NSSecureTextField>,
-    language: Retained<NSTextField>,
+    language: Retained<NSPopUpButton>,
+    /// The tag behind each language item. Empty is the system language.
+    languages: Vec<String>,
     hotkey: Retained<NSTextField>,
     error: Retained<NSTextField>,
     _buttons: [ActionButton; 2],
@@ -119,11 +122,7 @@ fn build(mtm: MainThreadMarker, purpose: Purpose, config: &Config, problem: &str
         y -= ROW;
     };
 
-    let provider = NSPopUpButton::initWithFrame_pullsDown(
-        NSPopUpButton::alloc(mtm),
-        rect(0.0, 0.0, FIELD, 24.0),
-        false,
-    );
+    let provider = popup(mtm);
     for each in Provider::ALL {
         provider.addItemWithTitle(&NSString::from_str(each.name()));
     }
@@ -144,7 +143,21 @@ fn build(mtm: MainThreadMarker, purpose: Purpose, config: &Config, problem: &str
     } else {
         ns_string!("Stored in Keychain. Leave empty to keep it.")
     }));
-    let language = text(&form.language, "System language, or a tag such as fr-FR");
+    let language = popup(mtm);
+    let mut languages = vec![String::new()];
+    language.addItemWithTitle(ns_string!("System language"));
+    for (tag, name) in listener::on_device_languages() {
+        language.addItemWithTitle(&NSString::from_str(&format!("{name} ({tag})")));
+        languages.push(tag);
+    }
+    // A tag typed into the file stays selectable even if it is not listed.
+    if !languages.contains(&form.language) {
+        language.addItemWithTitle(&NSString::from_str(&form.language));
+        languages.push(form.language.clone());
+    }
+    if let Some(index) = languages.iter().position(|tag| *tag == form.language) {
+        language.selectItemAtIndex(index as isize);
+    }
     let hotkey = text(&form.hotkey, "option+a");
 
     row("Provider", &provider);
@@ -156,7 +169,8 @@ fn build(mtm: MainThreadMarker, purpose: Purpose, config: &Config, problem: &str
 
     let note = match purpose {
         Purpose::Settings => {
-            "The key is kept in the macOS Keychain. A new hotkey applies after a restart."
+            "A new hotkey applies after a restart. To list more languages, add them under \
+             System Settings, Keyboard, Dictation."
                 .to_owned()
         }
         Purpose::Welcome => format!(
@@ -212,6 +226,7 @@ fn build(mtm: MainThreadMarker, purpose: Purpose, config: &Config, problem: &str
         model,
         key,
         language,
+        languages,
         hotkey,
         error,
         _buttons: [cancel, save],
@@ -232,7 +247,10 @@ fn save() {
             provider,
             endpoint: controls.endpoint.stringValue().to_string(),
             model: controls.model.stringValue().to_string(),
-            language: controls.language.stringValue().to_string(),
+            language: usize::try_from(controls.language.indexOfSelectedItem())
+                .ok()
+                .and_then(|index| controls.languages.get(index).cloned())
+                .unwrap_or_default(),
             hotkey: controls.hotkey.stringValue().to_string(),
         };
         let typed = controls.key.stringValue().to_string();
@@ -245,6 +263,14 @@ fn save() {
             Err(message) => controls.error.setStringValue(&NSString::from_str(&message)),
         }
     });
+}
+
+fn popup(mtm: MainThreadMarker) -> Retained<NSPopUpButton> {
+    NSPopUpButton::initWithFrame_pullsDown(
+        NSPopUpButton::alloc(mtm),
+        rect(0.0, 0.0, FIELD, 24.0),
+        false,
+    )
 }
 
 /// Key equivalents for text editing reach the fields only through a menu.

@@ -119,6 +119,13 @@ Unit tests cover the spoken request, the file edit and saving. Nobody has seen t
 - [ ] Save, Cancel, Esc and an invalid value behave as expected.
 - [ ] "Open Spotify settings" does not open winny's window.
 
+## Speech language
+
+On the development Mac only de-DE and four English variants support on-device recognition.
+
+- [ ] The settings window lists your languages. Picking another one changes recognition at the next activation.
+- [ ] A language added under Keyboard, Dictation appears in the list.
+
 ## First launch
 
 - [ ] With no stored key, starting the app opens "Welcome to winny" in front. After saving a key, the next start opens nothing.

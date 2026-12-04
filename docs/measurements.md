@@ -65,6 +65,13 @@ CPU time grows by 0.15 s in 600 s, or 0.025 %. **The 0 % idle CPU target is met 
 
 An earlier run is not an idle measurement: the hotkey was pressed about a dozen times during it. Its footprint rose from 8161 KB to 17 MB, which hints at the cost after real sessions. That build was older.
 
+## Real use (issue #16, 2026-12-04)
+
+Read from `~/Library/Logs/winny.log` and `footprint` while the developer used a `cargo run` debug build, about 20 activations in the log.
+
+- **First response, 15 samples:** 435 to 4643 ms, median 769 ms. Add 750 ms of silence. 13 of 15 meet the 3 s target.
+- **Footprint:** 36 MB. This is a debug build, so it does not replace the ten-session measurement of the release bundle.
+
 ## Limits and latency
 
 - **Maximum recording length:** 60 s. Speech still running then is sent as it stands.

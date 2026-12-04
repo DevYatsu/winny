@@ -119,6 +119,16 @@ Unit tests cover the spoken request, the file edit and saving. Nobody has seen t
 - [ ] Save, Cancel, Esc and an invalid value behave as expected.
 - [ ] "Open Spotify settings" does not open winny's window.
 
+## Presentation chosen by the model
+
+Unit tests cover which options are accepted and how the session reacts. Nobody has seen them in the running app.
+
+- [ ] Titles, success, warning and failure marks, and the three widths look right.
+- [ ] Suggested answers continue the conversation. Several buttons wrap onto rows without clipping.
+- [ ] "Read aloud" speaks, closes the microphone first, and stops on Close, Esc and a new recording.
+- [ ] "Search" and "Open" open the browser without taking focus from your app first.
+- [ ] A final confirmation closes by itself.
+
 ## Buttons chosen by the model
 
 Unit tests cover which buttons are accepted. Nobody has seen them in the running app.

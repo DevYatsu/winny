@@ -2,8 +2,8 @@
 
 use serde_json::json;
 
-use super::buttons::{self, SET_BUTTONS};
 use super::llm::{LlmClient, Message, Request, ToolSpec};
+use super::presentation::{self, Choice, PRESENT};
 use super::registry::Registry;
 use super::session::{Reply, SessionEvent, StepResult};
 use super::tool::Status;
@@ -44,9 +44,9 @@ pub struct Conversation {
     /// Model requests since the user last spoke.
     turns: u32,
     ended: bool,
-    /// The arguments of the model's latest choice of buttons, kept until the
-    /// reply they belong to arrives.
-    buttons: Option<String>,
+    /// The arguments of the model's latest presentation, kept until the reply
+    /// they belong to arrives.
+    look: Option<String>,
 }
 
 impl Conversation {
@@ -55,7 +55,7 @@ impl Conversation {
             messages: vec![Message::User(transcript)],
             turns: 0,
             ended: false,
-            buttons: None,
+            look: None,
         }
     }
 
@@ -98,7 +98,7 @@ impl Conversation {
         self.turns += 1;
         let mut specs = tools.specs();
         specs.push(end_conversation());
-        specs.push(buttons::spec());
+        specs.push(presentation::spec());
         let request = Request {
             system: SYSTEM_PROMPT,
             messages: &self.messages,
@@ -119,14 +119,14 @@ impl Conversation {
             .calls
             .iter()
             .cloned()
-            .partition(|call| call.name == END_CONVERSATION || call.name == SET_BUTTONS);
+            .partition(|call| call.name == END_CONVERSATION || call.name == PRESENT);
         self.messages.push(Message::Assistant(turn));
         // Every call needs a result before the next request.
         for call in &own {
             if call.name == END_CONVERSATION {
                 self.ended = true;
             } else {
-                self.buttons = Some(call.arguments.clone());
+                self.look = Some(call.arguments.clone());
             }
             self.messages.push(Message::ToolResult {
                 call_id: call.id.clone(),
@@ -140,14 +140,21 @@ impl Conversation {
             ));
         }
         let arranged_only = text.is_empty() && !self.ended;
-        if arranged_only && own.iter().any(|call| call.name == SET_BUTTONS) {
+        if arranged_only && own.iter().any(|call| call.name == PRESENT) {
             return None;
         }
-        let buttons = self
-            .buttons
+        let mut look = self
+            .look
             .take()
-            .and_then(|arguments| buttons::choose(&arguments, &text));
-        let reply = Reply { text, buttons };
+            .map(|arguments| presentation::read(&arguments, &text))
+            .unwrap_or_default();
+        // Nothing can be answered once the conversation is over.
+        if self.ended
+            && let Some(buttons) = &mut look.buttons
+        {
+            buttons.retain(|b| !matches!(b, Choice::Say(_)));
+        }
+        let reply = Reply { text, look };
         Some(if !self.ended {
             SessionEvent::ModelReply(reply)
         } else if reply.text.is_empty() {

@@ -21,6 +21,7 @@ use super::log::log;
 use super::render::MacRenderer;
 use super::settings_window::{self, Purpose};
 use super::sound;
+use super::speech;
 use crate::adapters::config_file::{self, Settings};
 use crate::adapters::tools::clipboard::{SystemClipboard, TextClipboard};
 use crate::core::session::{
@@ -101,21 +102,31 @@ impl App {
         self.renderer.render(&ViewModel::of(&self.controller));
     }
 
+    fn start_listening(&mut self, session: SessionId) {
+        // winny must not hear itself reading.
+        speech::stop();
+        // Reading the config here surfaces mistakes before the user speaks.
+        match settings() {
+            Ok(settings) => {
+                self.listener.language = settings.config.language;
+                self.listener.start(session);
+            }
+            Err(message) => post(Input::Session(session, SessionEvent::Failed(message))),
+        }
+    }
+
     fn perform(&mut self, effect: Effect) {
         match effect {
             Effect::RegisterEscape => self.hotkeys.claim_escape(true),
-            Effect::UnregisterEscape => self.hotkeys.claim_escape(false),
+            Effect::UnregisterEscape => {
+                speech::stop();
+                self.hotkeys.claim_escape(false);
+            }
             Effect::StartDisplayTimer(session, state) => start_display_timer(session, state),
-            // Reading the config here surfaces mistakes before the user speaks.
-            Effect::StartListening(session) => match settings() {
-                Ok(settings) => {
-                    self.listener.language = settings.config.language;
-                    self.listener.start(session);
-                }
-                Err(message) => post(Input::Session(session, SessionEvent::Failed(message))),
-            },
+            Effect::StartListening(session) => self.start_listening(session),
             Effect::StopListening => self.listener.stop(),
             Effect::PlayChime(chime) => sound::play(chime),
+            Effect::DismissAfter(session, seconds) => dismiss_after(session, f64::from(seconds)),
             Effect::OpenSettings => settings_window::open(Purpose::Settings),
             Effect::AskModel(session, transcript) => {
                 self.asked = Some(Instant::now());
@@ -156,6 +167,12 @@ fn on_ui_action(action: UiAction) {
                 log!("could not open the link: {e}");
             }
         }
+        UiAction::Say(words) => post(Input::User(UserEvent::Say(words))),
+        UiAction::Speak(text) => {
+            // The microphone closes first, or winny would hear itself.
+            post(Input::User(UserEvent::Mute));
+            on_main(move |_| speech::read(&text));
+        }
         UiAction::Close => post(Input::User(UserEvent::Close)),
         UiAction::Reject(step) => post(Input::User(UserEvent::Reject(step))),
         UiAction::Accept(step) => on_main(move |app| {
@@ -172,12 +189,15 @@ fn on_ui_action(action: UiAction) {
 }
 
 fn start_display_timer(session: SessionId, state: State) {
-    let seconds = match state {
-        State::Done => DONE_SECONDS,
-        State::Error => ERROR_SECONDS,
+    match state {
+        State::Done => dismiss_after(session, DONE_SECONDS),
+        State::Error => dismiss_after(session, ERROR_SECONDS),
         // An answer stays until the user closes it.
-        _ => return,
-    };
+        _ => {}
+    }
+}
+
+fn dismiss_after(session: SessionId, seconds: f64) {
     let fire = RcBlock::new(move |_| {
         post(Input::Session(session, SessionEvent::DisplayTimerElapsed));
     });

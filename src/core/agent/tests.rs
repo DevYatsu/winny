@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::core::llm::{BoxFuture, LlmError, ModelTurn, ToolCall};
+use crate::core::presentation::PRESENT;
 use crate::core::session::{Effect, Input, SessionController, State, UserEvent};
 use crate::core::tool::{Declaration, Preview, Risk, Status, Tool, ToolResult};
 
@@ -236,12 +237,9 @@ fn ending_beside_another_call_runs_it_and_then_closes() {
 #[test]
 fn chosen_buttons_arrive_with_the_reply_even_when_chosen_first() {
     let (tools, _) = setup();
-    let first = calls(
-        SET_BUTTONS,
-        r#"{"buttons":[{"kind":"copy_text","text":"42"}]}"#,
-    );
+    let first = calls(PRESENT, r#"{"buttons":[{"kind":"copy_text","text":"42"}]}"#);
     let controller = run(&model(vec![first, says("It is 42.")]), &tools);
     assert_eq!(controller.state(), State::FollowUp);
     assert_eq!(controller.message(), "It is 42.");
-    assert_eq!(controller.buttons().map(<[_]>::len), Some(1));
+    assert_eq!(controller.look().buttons.as_ref().map(Vec::len), Some(1));
 }

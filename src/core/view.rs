@@ -3,7 +3,7 @@
 //! The main loop builds a [`ViewModel`] and hands it to a [`Renderer`]. A
 //! renderer draws only what the view model describes.
 
-use super::buttons::Choice;
+use super::presentation::{Choice, Presentation, Tone, Width};
 use super::reveal::reveal;
 use super::session::{SessionController, State, Step, StepId};
 
@@ -35,6 +35,10 @@ pub enum UiAction {
     Copy(String),
     /// Open a web address in the browser.
     Open(String),
+    /// Speak this text out loud.
+    Speak(String),
+    /// Answer with exactly this.
+    Say(String),
     Close,
     Accept(StepId),
     Reject(StepId),
@@ -69,6 +73,8 @@ pub struct Sheet {
     pub context: Option<String>,
     pub body: String,
     pub format: Format,
+    pub tone: Tone,
+    pub width: Width,
     /// Buttons placed under a code block of the body, by the block's index.
     pub code_buttons: Vec<(usize, Button)>,
     pub buttons: Vec<Button>,
@@ -103,27 +109,31 @@ impl ViewModel {
             State::Done => (Icon::Check, "winny is done"),
             State::Error => (Icon::Warning, "winny failed"),
         };
+        let reply = |listening: bool| {
+            bubble(
+                controller.message(),
+                Format::Markdown,
+                controller.look(),
+                Shown {
+                    listening,
+                    can_reply: controller.can_reply(),
+                },
+            )
+        };
         let sheet = match controller.state() {
             // The open microphone is said in words: the reply covers the HUD.
-            State::FollowUp if !controller.message().is_empty() => Some(bubble(
-                "Listening… reply, or press Esc",
-                controller.message(),
-                Format::Markdown,
-                controller.buttons(),
-            )),
-            // The answer speaks for itself: a title would only take room.
-            State::Answer => Some(bubble(
-                "",
-                controller.message(),
-                Format::Markdown,
-                controller.buttons(),
-            )),
-            State::Error => Some(bubble(
-                "Something went wrong",
-                controller.message(),
-                Format::Plain,
-                None,
-            )),
+            State::FollowUp if !controller.message().is_empty() => Some(reply(true)),
+            State::Answer => Some(reply(false)),
+            State::Error => {
+                let mut sheet = bubble(
+                    controller.message(),
+                    Format::Plain,
+                    &Presentation::default(),
+                    Shown::default(),
+                );
+                sheet.heading = "Something went wrong".into();
+                Some(sheet)
+            }
             State::AwaitingApproval => controller.current_step().map(|step| card(controller, step)),
             _ => None,
         };
@@ -161,6 +171,8 @@ fn card(controller: &SessionController, step: &Step) -> Sheet {
         context,
         body: reveal(&request.input),
         format: Format::Exact,
+        tone: Tone::Neutral,
+        width: Width::Regular,
         code_buttons: Vec::new(),
         buttons: vec![
             button(
@@ -185,12 +197,19 @@ fn button(label: &str, accessibility_label: &str, action: UiAction) -> Button {
     }
 }
 
+/// What the conversation allows around a message.
+#[derive(Clone, Copy, Default)]
+struct Shown {
+    listening: bool,
+    can_reply: bool,
+}
+
 /// A message to read. Close is always last, whatever the model chose.
-fn bubble(heading: &str, text: &str, format: Format, chosen: Option<&[Choice]>) -> Sheet {
+fn bubble(text: &str, format: Format, look: &Presentation, shown: Shown) -> Sheet {
     let default = [Choice::CopyReply];
     let mut footer = Vec::new();
     let mut code_buttons = Vec::new();
-    for choice in chosen.unwrap_or(&default) {
+    for choice in look.buttons.as_deref().unwrap_or(&default) {
         match choice {
             Choice::CopyReply => footer.push(button(
                 "Copy",
@@ -211,14 +230,46 @@ fn bubble(heading: &str, text: &str, format: Format, chosen: Option<&[Choice]>) 
                 &format!("Open {url}"),
                 UiAction::Open(url.clone()),
             )),
+            Choice::Say(words) if shown.can_reply => footer.push(button(
+                words,
+                &format!("Answer: {words}"),
+                UiAction::Say(words.clone()),
+            )),
+            Choice::Say(_) => {}
+            Choice::Search { query, url } => footer.push(button(
+                &format!("Search “{query}”"),
+                &format!("Search the web for {query}"),
+                UiAction::Open(url.clone()),
+            )),
+            Choice::ReadAloud => footer.push(button(
+                "Read aloud",
+                "Read this text aloud",
+                UiAction::Speak(text.into()),
+            )),
         }
     }
     footer.push(button("Close", "Close this message", UiAction::Close));
+    let mark = match look.tone {
+        Tone::Neutral => "",
+        Tone::Success => "✓ ",
+        Tone::Warning => "▲ ",
+        Tone::Failure => "✕ ",
+    };
+    let title = look.title.as_deref().unwrap_or_default();
+    // The open microphone is always said, whatever the model titled the reply.
+    let heading = match (shown.listening, title) {
+        (true, "") => "Listening… reply, or press Esc".to_owned(),
+        (true, title) => format!("{mark}{title} · listening…"),
+        (false, "") => mark.trim().to_owned(),
+        (false, title) => format!("{mark}{title}"),
+    };
     Sheet {
-        heading: heading.into(),
+        heading,
         context: None,
         body: text.into(),
         format,
+        tone: look.tone,
+        width: look.width,
         code_buttons,
         buttons: footer,
     }

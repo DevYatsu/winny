@@ -17,4 +17,5 @@ pub mod settings_window;
 pub mod sheet;
 mod shell;
 mod sound;
+mod speech;
 mod spotify;

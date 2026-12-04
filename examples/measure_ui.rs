@@ -29,6 +29,8 @@ fn main() {
                 heading: "Measurement".into(),
                 context: None,
                 body: "echo measurement ".repeat(20),
+                tone: Default::default(),
+                width: Default::default(),
                 format: if card {
                     Format::Exact
                 } else {

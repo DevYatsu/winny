@@ -32,7 +32,20 @@ winny runs in the background. It has no Dock icon, no Cmd+Tab entry and no menu 
 | Open settings | Say "settings", "paramètres", "Einstellungen", "ajustes", and so on |
 | Quit | Run `pkill -x winny` in a terminal |
 
-Each answer has the buttons that suit it, chosen by the model: copy the answer, copy one code block, copy a value, or open a link. A button only copies or opens what the answer shows. Close is always there.
+winny's model shapes each answer: a title, a success or warning mark, a narrow or wide panel, and the buttons that suit it.
+
+| Button | What it does |
+|---|---|
+| Copy | Copies the whole answer |
+| Copy code | Sits under one code block and copies only that |
+| Copy … | Copies a value shown in the answer |
+| Open … | Opens a link shown in the answer |
+| Search “…” | Searches the web for exactly what the button says |
+| A suggested answer | Says exactly what the button says |
+| Read aloud | Speaks the answer, with the microphone closed |
+| Close | Always there |
+
+The model cannot add a button that runs a command or approves one.
 
 A conversation continues until winny judges it finished, for example when you say goodbye or after a simple action. The microphone is open only while winny shows that it is listening. Whatever it hears then is sent to the model.
 

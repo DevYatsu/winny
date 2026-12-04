@@ -1,7 +1,6 @@
 //! OS-independent core (ports and adapters pattern).
 
 pub mod agent;
-pub mod buttons;
 pub mod chime;
 pub mod config;
 pub mod endpoint;
@@ -9,6 +8,7 @@ pub mod highlight;
 pub mod level;
 pub mod llm;
 pub mod markdown;
+pub mod presentation;
 pub mod registry;
 pub mod reveal;
 pub mod schema;

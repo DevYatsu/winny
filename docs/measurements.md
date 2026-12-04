@@ -50,6 +50,21 @@ The example shows each panel on screen. It loads no audio, speech or networking.
 
 Proposed revised targets, not yet accepted in the spec: under 10 MB before the first activation, and under 40 MB idle after ten real sessions. AppKit keeps its rendering caches after the first panel. The 40 MB figure is a guess until the ten-session measurement exists.
 
+## Ten minutes of idle (issue #16, 2026-12-04)
+
+The release binary ran alone, with a hotkey nobody presses and its own home folder. `top` and `footprint` were read 10 s after launch and 10 minutes later.
+
+| Measure | After 10 s | After 10 min 10 s |
+|---|---|---|
+| CPU time | 0.06 s | 0.21 s |
+| Idle wakeups (`top` IDLEW) | 0 | 0 |
+| Context switches | 618 | 3407 |
+| Footprint | 8641 KB | 8433 KB |
+
+CPU time grows by 0.15 s in 600 s, or 0.025 %. **The 0 % idle CPU target is met to the precision `top` shows.** The context switches average 4.6 per second. Their source is not identified.
+
+An earlier run is not an idle measurement: the hotkey was pressed about a dozen times during it. Its footprint rose from 8161 KB to 17 MB, which hints at the cost after real sessions. That build was older.
+
 ## Limits and latency
 
 - **Maximum recording length:** 60 s. Speech still running then is sent as it stands.

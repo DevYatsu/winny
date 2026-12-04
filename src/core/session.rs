@@ -7,8 +7,8 @@
 
 use std::collections::VecDeque;
 
-use super::buttons::Choice;
 use super::chime::Chime;
+use super::presentation::Presentation;
 use super::reveal::reveal;
 use super::settings::is_settings_request;
 use super::tool::{Risk, ToolResult};
@@ -75,13 +75,17 @@ pub enum UserEvent {
     Accept(StepId),
     Reject(StepId),
     Close,
+    /// A suggested answer was clicked.
+    Say(String),
+    /// Stop listening, but keep the reply and the conversation.
+    Mute,
 }
 
-/// What the model says, with the buttons it chose. `None` keeps the default.
+/// What the model says, and how it wants it presented.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Reply {
     pub text: String,
-    pub buttons: Option<Vec<Choice>>,
+    pub look: Presentation,
 }
 
 impl From<&str> for Reply {
@@ -94,7 +98,7 @@ impl From<String> for Reply {
     fn from(text: String) -> Self {
         Self {
             text,
-            buttons: None,
+            look: Presentation::default(),
         }
     }
 }
@@ -146,6 +150,8 @@ pub enum Effect {
     Cancel(SessionId),
     StartDisplayTimer(SessionId, State),
     PlayChime(Chime),
+    /// Report the display timer after this many seconds.
+    DismissAfter(SessionId, u8),
     OpenSettings,
 }
 
@@ -163,8 +169,8 @@ struct Session {
     /// read before the next approval.
     last_output: Option<(Step, ToolResult)>,
     message: String,
-    /// The buttons the model chose for the message on screen.
-    buttons: Option<Vec<Choice>>,
+    /// How the model presents the message on screen.
+    look: Presentation,
     /// The model has not ended the conversation.
     open: bool,
     /// A step has read text that could carry injected instructions.
@@ -220,8 +226,13 @@ impl SessionController {
         &self.session.message
     }
 
-    pub fn buttons(&self) -> Option<&[Choice]> {
-        self.session.buttons.as_deref()
+    pub fn look(&self) -> &Presentation {
+        &self.session.look
+    }
+
+    /// Whether the user may still answer in this conversation.
+    pub fn can_reply(&self) -> bool {
+        self.session.open && matches!(self.state, State::FollowUp | State::Answer)
     }
 
     /// The step awaiting approval or executing.
@@ -281,13 +292,29 @@ impl SessionController {
             }
             (UserEvent::Escape | UserEvent::Close, Answer | Done | Error) => self.end(fx),
 
+            (UserEvent::Say(text), FollowUp) => {
+                fx.push(Effect::StopListening);
+                self.say(text, fx);
+            }
+            (UserEvent::Say(text), Answer) if self.session.open => {
+                self.new_turn();
+                self.say(text, fx);
+            }
+            (UserEvent::Mute, FollowUp) => self.stop_waiting(fx),
             (UserEvent::Accept(id), AwaitingApproval) if self.is_current(id) => {
                 self.execute(fx);
             }
             (UserEvent::Reject(id), AwaitingApproval) if self.is_current(id) => {
                 self.reject(fx);
             }
-            (UserEvent::Accept(_) | UserEvent::Reject(_) | UserEvent::Close, _) => {}
+            (
+                UserEvent::Accept(_)
+                | UserEvent::Reject(_)
+                | UserEvent::Say(_)
+                | UserEvent::Mute
+                | UserEvent::Close,
+                _,
+            ) => {}
         }
     }
 
@@ -303,8 +330,13 @@ impl SessionController {
             (SessionEvent::ModelReply(reply), Thinking) => {
                 self.session.open = true;
                 self.session.message = reply.text;
-                self.session.buttons = reply.buttons;
-                self.listen_again(fx);
+                self.session.look = reply.look;
+                // Without a message there is nothing to keep on screen.
+                if self.session.look.listen || self.session.message.is_empty() {
+                    self.listen_again(fx);
+                } else {
+                    self.state = Answer;
+                }
             }
             (SessionEvent::SilenceAfterSpeech, Listening) => self.send(fx),
             (SessionEvent::NoSpeechTimeout, Listening) => {
@@ -313,7 +345,10 @@ impl SessionController {
             }
             (SessionEvent::ModelAnswer(reply), Thinking) => {
                 self.finish(Answer, reply.text, fx);
-                self.session.buttons = reply.buttons;
+                if let Some(seconds) = reply.look.dismiss_after {
+                    fx.push(Effect::DismissAfter(SessionId(self.session.id), seconds));
+                }
+                self.session.look = reply.look;
             }
             (SessionEvent::ModelDone, Thinking) => self.finish(Done, String::new(), fx),
             (SessionEvent::ModelToolRequests(requests), Thinking) => self.plan(requests, fx),
@@ -365,15 +400,25 @@ impl SessionController {
         }
     }
 
-    /// Opens the microphone for the next turn of the conversation. Each turn
-    /// gets a new id, so that late events of the previous one are dropped.
+    /// Opens the microphone for the next turn of the conversation.
     fn listen_again(&mut self, fx: &mut Vec<Effect>) {
+        self.new_turn();
+        self.state = State::FollowUp;
+        fx.push(Effect::StartListening(SessionId(self.session.id)));
+    }
+
+    /// Each turn gets a new id, so that late events of the previous one are
+    /// dropped.
+    fn new_turn(&mut self) {
         self.last_session += 1;
         self.session.id = self.last_session;
         self.session.transcript.clear();
         self.session.level = 0;
-        self.state = State::FollowUp;
-        fx.push(Effect::StartListening(SessionId(self.session.id)));
+    }
+
+    fn say(&mut self, text: String, fx: &mut Vec<Effect>) {
+        self.state = State::Thinking;
+        fx.push(Effect::FollowUp(SessionId(self.session.id), text));
     }
 
     fn send_follow_up(&mut self, fx: &mut Vec<Effect>) {
@@ -386,8 +431,7 @@ impl SessionController {
             fx.push(Effect::OpenSettings);
             self.end(fx);
         } else {
-            self.state = State::Thinking;
-            fx.push(Effect::FollowUp(SessionId(self.session.id), text));
+            self.say(text, fx);
         }
     }
 
@@ -411,7 +455,7 @@ impl SessionController {
     fn show(&mut self, state: State, message: String, fx: &mut Vec<Effect>) {
         self.state = state;
         self.session.message = message;
-        self.session.buttons = None;
+        self.session.look = Presentation::default();
         // Only success without anything to read is announced by sound.
         if state == State::Done {
             fx.push(Effect::PlayChime(Chime::Done));

@@ -607,3 +607,47 @@ fn untrusted_text_stays_untrusted_in_later_turns() {
     session(&mut c, SessionEvent::ModelToolRequests(vec![send]));
     assert_eq!(c.state(), State::AwaitingApproval);
 }
+
+#[test]
+fn a_suggested_answer_speaks_for_the_user_only_in_an_open_conversation() {
+    let mut c = in_state(State::FollowUp);
+    let fx = user(&mut c, UserEvent::Say("Yes".into()));
+    let id = c.session_id().unwrap();
+    assert_eq!(
+        fx,
+        [Effect::StopListening, Effect::FollowUp(id, "Yes".into())]
+    );
+    for from in ALL.into_iter().filter(|s| *s != State::FollowUp) {
+        let mut c = in_state(from);
+        assert!(
+            user(&mut c, UserEvent::Say("Yes".into())).is_empty(),
+            "{from:?}"
+        );
+        assert_eq!(c.state(), from);
+    }
+}
+
+#[test]
+fn a_reply_may_keep_the_microphone_closed_and_still_be_answered() {
+    let mut c = in_state(State::Thinking);
+    let mut reply = Reply::from("Read this first.");
+    reply.look.listen = false;
+    assert!(session(&mut c, SessionEvent::ModelReply(reply)).is_empty());
+    assert_eq!(c.state(), State::Answer);
+    assert!(c.can_reply());
+    user(&mut c, UserEvent::Say("Done".into()));
+    assert_eq!(c.state(), State::Thinking);
+}
+
+#[test]
+fn muting_keeps_the_reply_and_a_final_reply_can_dismiss_itself() {
+    let mut c = in_state(State::FollowUp);
+    assert_eq!(user(&mut c, UserEvent::Mute), [Effect::StopListening]);
+    assert_eq!(c.state(), State::Answer);
+
+    let mut c = in_state(State::Thinking);
+    let mut reply = Reply::from("Saved.");
+    reply.look.dismiss_after = Some(4);
+    let fx = session(&mut c, SessionEvent::ModelAnswer(reply));
+    assert!(fx.contains(&Effect::DismissAfter(c.session_id().unwrap(), 4)));
+}

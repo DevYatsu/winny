@@ -13,18 +13,23 @@ use super::button::{ActionButton, button};
 use super::glass;
 use super::render::rect;
 use super::rich;
+use crate::core::presentation::{Tone, Width};
 use crate::core::view::{Button, Format, Sheet, UiAction};
 
-const WIDTH: f64 = 340.0;
+const COMPACT: f64 = 260.0;
+const REGULAR: f64 = 340.0;
+const WIDE: f64 = 480.0;
 const PADDING: f64 = 12.0;
 const SPACING: f64 = 8.0;
+/// Between two rows of buttons.
+const ROW_GAP: f64 = 6.0;
 /// Longer text scrolls.
 const MAX_BODY: f64 = 260.0;
 const MAX_CONTEXT: f64 = 80.0;
 const SCROLLER: f64 = 16.0;
 /// The narrowest and widest a button gets.
 const BUTTON_WIDTH: f64 = 76.0;
-const MAX_BUTTON: f64 = 120.0;
+const MAX_BUTTON: f64 = 220.0;
 const BUTTON_HEIGHT: f64 = 24.0;
 const RADIUS: f64 = 18.0;
 
@@ -33,10 +38,25 @@ pub fn view(
     sheet: &Sheet,
     on_action: fn(UiAction),
 ) -> (Retained<NSView>, Vec<ActionButton>) {
-    let width = WIDTH - 2.0 * PADDING;
+    let full = match sheet.width {
+        Width::Compact => COMPACT,
+        Width::Regular => REGULAR,
+        Width::Wide => WIDE,
+    };
+    let width = full - 2.0 * PADDING;
 
-    let heading =
-        (!sheet.heading.is_empty()).then(|| label(mtm, &sheet.heading, Style::Heading, width));
+    let heading = (!sheet.heading.is_empty()).then(|| {
+        let field = label(mtm, &sheet.heading, Style::Heading, width);
+        // The heading's mark already differs by shape; color only supports it.
+        let color = match sheet.tone {
+            Tone::Neutral => NSColor::secondaryLabelColor(),
+            Tone::Success => NSColor::systemGreenColor(),
+            Tone::Warning => NSColor::systemOrangeColor(),
+            Tone::Failure => NSColor::systemRedColor(),
+        };
+        field.setTextColor(Some(&color));
+        field
+    });
     let context = sheet
         .context
         .as_deref()
@@ -81,6 +101,23 @@ pub fn view(
         }
     };
 
+    // Buttons fill rows from the right, in the order given.
+    let mut rows: Vec<Vec<ActionButton>> = vec![Vec::new()];
+    let mut used = 0.0;
+    for spec in &sheet.buttons {
+        let made = made_button(mtm, spec, on_action);
+        let wide = made.view.frame().size.width;
+        if used > 0.0 && used + SPACING + wide > width {
+            rows.push(Vec::new());
+            used = 0.0;
+        }
+        used += wide + if used > 0.0 { SPACING } else { 0.0 };
+        if let Some(row) = rows.last_mut() {
+            row.push(made);
+        }
+    }
+    let footer_height = rows.len() as f64 * (BUTTON_HEIGHT + ROW_GAP) - ROW_GAP;
+
     let heading_height = heading
         .as_ref()
         .map_or(0.0, |h| h.frame().size.height + SPACING);
@@ -89,12 +126,12 @@ pub fn view(
         .as_ref()
         .map_or(0.0, |c| c.frame().size.height + SPACING);
     let height =
-        PADDING + heading_height + context_height + body_height + SPACING + BUTTON_HEIGHT + PADDING;
+        PADDING + heading_height + context_height + body_height + SPACING + footer_height + PADDING;
 
-    let content = NSView::initWithFrame(NSView::alloc(mtm), rect(0.0, 0.0, WIDTH, height));
+    let content = NSView::initWithFrame(NSView::alloc(mtm), rect(0.0, 0.0, full, height));
 
     // AppKit's origin is at the bottom: lay out from the buttons upwards.
-    let mut y = PADDING + BUTTON_HEIGHT + SPACING;
+    let mut y = PADDING + footer_height + SPACING;
     body.setFrameOrigin(NSPoint::new(PADDING, y));
     content.addSubview(&body);
     y += body_height + SPACING;
@@ -109,14 +146,17 @@ pub fn view(
     }
 
     let mut buttons = code_buttons.into_inner();
-    let mut x = WIDTH - PADDING;
-    for spec in sheet.buttons.iter().rev() {
-        let made = made_button(mtm, spec, on_action);
-        x -= made.view.frame().size.width;
-        made.view.setFrameOrigin(NSPoint::new(x, PADDING));
-        content.addSubview(&made.view);
-        buttons.push(made);
-        x -= SPACING;
+    let mut bottom = PADDING;
+    for row in rows.into_iter().rev() {
+        let mut x = full - PADDING;
+        for made in row.into_iter().rev() {
+            x -= made.view.frame().size.width;
+            made.view.setFrameOrigin(NSPoint::new(x, bottom));
+            content.addSubview(&made.view);
+            buttons.push(made);
+            x -= SPACING;
+        }
+        bottom += BUTTON_HEIGHT + ROW_GAP;
     }
 
     (glass::background(mtm, &content, RADIUS), buttons)

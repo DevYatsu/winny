@@ -13,6 +13,7 @@ use tokio::sync::Mutex;
 use tokio::task::AbortHandle;
 
 use super::app;
+use super::computer::{MediaControl, OpenApp, OpenPath, QuitApp, SystemAction, Volume};
 use super::desktop::MacDesktop;
 use super::keychain::Keychain;
 use super::settings_window::OpenSettings;
@@ -69,7 +70,13 @@ impl Brain {
                         tools::standard(Arc::new(MacDesktop))
                             .with(SpotifyControl)
                             .with(RunCommand)
-                            .with(OpenSettings),
+                            .with(OpenSettings)
+                            .with(OpenApp)
+                            .with(OpenPath)
+                            .with(QuitApp)
+                            .with(MediaControl)
+                            .with(Volume)
+                            .with(SystemAction),
                     ),
                 });
                 self.advance(session, Vec::new());
@@ -161,3 +168,4 @@ fn streaming(session: SessionId) -> impl Fn(&str) + Send + Sync {
         ));
     }
 }
+

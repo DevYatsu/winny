@@ -1,8 +1,10 @@
 //! macOS adapters.
 
 pub mod app;
+mod audio;
 pub mod brain;
 pub mod button;
+mod computer;
 mod desktop;
 pub mod glass;
 pub mod glyph;

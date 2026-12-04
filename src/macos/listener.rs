@@ -17,6 +17,7 @@ use objc2_speech::{
 };
 
 use super::app;
+use super::audio;
 use super::log::log;
 use super::sound;
 use crate::core::chime::{self, Chime};
@@ -211,6 +212,10 @@ impl Capture {
         unsafe {
             let engine = AVAudioEngine::new();
             let input = engine.inputNode();
+            let unit: *mut std::ffi::c_void = objc2::msg_send![&input, audioUnit];
+            if !unit.is_null() {
+                audio::avoid_headset_microphone(unit);
+            }
             let format = input.outputFormatForBus(0);
             // Installing a tap with an empty format raises an Objective-C exception.
             if format.sampleRate() == 0.0 || format.channelCount() == 0 {

@@ -5,6 +5,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use tokio::process::Command;
 
+use super::audio;
 use crate::core::llm::BoxFuture;
 use crate::core::tool::{Declaration, Permission, Preview, Risk, Tool, ToolResult};
 
@@ -97,6 +98,8 @@ impl Tool for SpotifyControl {
             let Some(script) = arguments["action"].as_str().and_then(script) else {
                 return ToolResult::error("invalid_arguments", "unknown action");
             };
+            // The user now decides what plays: winny's own pause is undone by them.
+            audio::forget_players();
             // Naming a missing app in a script opens a "Where is it?" dialog.
             // `open -R` only looks the app up.
             match succeeds("/usr/bin/open", &["-Ra", "Spotify"]).await {

@@ -13,6 +13,7 @@ use objc2::MainThreadMarker;
 use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
 use objc2_foundation::NSTimer;
 
+use super::audio;
 use super::brain::Brain;
 use super::hotkeys::Hotkeys;
 use super::keychain::Keychain;
@@ -91,6 +92,10 @@ impl App {
         let after = self.controller.state();
         if before != after {
             log!("{before:?} -> {after:?}");
+            // The music winny paused for the conversation plays again.
+            if after == State::Idle {
+                audio::resume_players();
+            }
             // Replies are private, so only failures are logged.
             if after == State::Error {
                 log!("{}", self.controller.message());
@@ -124,8 +129,9 @@ impl App {
     }
 
     fn start_listening(&mut self, session: SessionId) {
-        // winny must not hear itself reading.
+        // winny must not hear itself reading, nor the music.
         speech::stop();
+        audio::pause_players();
         // Reading the config here surfaces mistakes before the user speaks.
         match settings() {
             Ok(settings) => {

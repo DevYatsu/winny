@@ -44,3 +44,8 @@ Unit tests cover the HTTP adapter against a local fake server. No real request h
 - [ ] Switching apps while the model thinks aborts the paste.
 
 Limitation: only text is restored. An image or file on the clipboard is lost when a selection is copied.
+
+## #11 Spotify
+
+- [ ] "Pause Spotify" and "next song" work after allowing Automation.
+- [ ] Without Spotify installed, or with Automation denied, winny explains the problem.

@@ -10,3 +10,4 @@ pub mod listener;
 pub mod log;
 pub mod panel;
 pub mod render;
+mod spotify;

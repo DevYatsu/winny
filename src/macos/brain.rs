@@ -10,6 +10,7 @@ use tokio::task::AbortHandle;
 
 use super::app;
 use super::desktop::MacDesktop;
+use super::spotify::SpotifyControl;
 use crate::adapters::config_file;
 use crate::adapters::openai::{OpenAiClient, TIMEOUT};
 use crate::adapters::tools;
@@ -58,7 +59,7 @@ impl Brain {
                 self.live = Some(Live {
                     client: Arc::new(client),
                     conversation: Arc::new(Mutex::new(Conversation::new(transcript))),
-                    tools: Arc::new(tools::standard(Arc::new(MacDesktop))),
+                    tools: Arc::new(tools::standard(Arc::new(MacDesktop)).with(SpotifyControl)),
                 });
                 self.advance(session, Vec::new());
             }

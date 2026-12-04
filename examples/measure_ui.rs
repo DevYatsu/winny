@@ -15,7 +15,7 @@ fn main() {
     use objc2_foundation::NSTimer;
     use std::cell::RefCell;
     use winny::core::session::StepId;
-    use winny::core::view::{Button, Hud, Icon, Renderer, Sheet, UiAction, ViewModel};
+    use winny::core::view::{Button, Format, Hud, Icon, Renderer, Sheet, UiAction, ViewModel};
     use winny::macos::render::MacRenderer;
 
     fn view(icon: Icon, accept: Option<bool>) -> ViewModel {
@@ -29,7 +29,11 @@ fn main() {
                 heading: "Measurement".into(),
                 context: None,
                 body: "echo measurement ".repeat(20),
-                exact: card,
+                format: if card {
+                    Format::Exact
+                } else {
+                    Format::Markdown
+                },
                 buttons: vec![Button {
                     label: if card { "Accept" } else { "Close" },
                     accessibility_label: "measurement",

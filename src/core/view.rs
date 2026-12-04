@@ -46,6 +46,17 @@ pub struct Button {
     pub action: UiAction,
 }
 
+/// How a sheet's body is drawn.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Format {
+    Plain,
+    /// The model's answer.
+    Markdown,
+    /// Input that would run: every character as it is, in a fixed-width font
+    /// and in strict left-to-right order.
+    Exact,
+}
+
 /// The larger panel under the HUD: a heading, scrollable text and buttons.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Sheet {
@@ -53,9 +64,7 @@ pub struct Sheet {
     /// Output of the previous step, shown above the body.
     pub context: Option<String>,
     pub body: String,
-    /// The body is input that would run: draw it in a fixed-width font, in
-    /// strict left-to-right order.
-    pub exact: bool,
+    pub format: Format,
     pub buttons: Vec<Button>,
 }
 
@@ -83,8 +92,12 @@ impl ViewModel {
             State::Error => (Icon::Warning, "winny failed"),
         };
         let sheet = match controller.state() {
-            State::Answer => Some(bubble("Answer", controller.message())),
-            State::Error => Some(bubble("Something went wrong", controller.message())),
+            State::Answer => Some(bubble("Answer", controller.message(), Format::Markdown)),
+            State::Error => Some(bubble(
+                "Something went wrong",
+                controller.message(),
+                Format::Plain,
+            )),
             State::AwaitingApproval => controller.current_step().map(|step| card(controller, step)),
             _ => None,
         };
@@ -121,7 +134,7 @@ fn card(controller: &SessionController, step: &Step) -> Sheet {
         heading: format!("{}? ({})", request.title, request.risk.label()),
         context,
         body: reveal(&request.input),
-        exact: true,
+        format: Format::Exact,
         buttons: vec![
             Button {
                 label: "Reject",
@@ -137,12 +150,12 @@ fn card(controller: &SessionController, step: &Step) -> Sheet {
     }
 }
 
-fn bubble(heading: &str, text: &str) -> Sheet {
+fn bubble(heading: &str, text: &str, format: Format) -> Sheet {
     Sheet {
         heading: heading.into(),
         context: None,
         body: text.into(),
-        exact: false,
+        format,
         buttons: vec![
             Button {
                 label: "Copy",
@@ -227,7 +240,7 @@ mod tests {
         ));
         let sheet = ViewModel::of(&c).sheet.unwrap();
         assert_eq!(sheet.body, "ls⟨U+200B⟩↵\nrm x");
-        assert!(sheet.exact);
+        assert_eq!(sheet.format, Format::Exact);
         let labels: Vec<_> = sheet.buttons.iter().map(|b| b.label).collect();
         assert_eq!(labels, ["Reject", "Accept"]);
     }

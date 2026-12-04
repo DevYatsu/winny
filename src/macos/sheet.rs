@@ -11,7 +11,8 @@ use objc2_foundation::{NSPoint, NSSize, NSString};
 use super::button::{ActionButton, button};
 use super::glass;
 use super::render::rect;
-use crate::core::view::{Sheet, UiAction};
+use super::rich;
+use crate::core::view::{Format, Sheet, UiAction};
 
 const WIDTH: f64 = 380.0;
 const PADDING: f64 = 20.0;
@@ -31,24 +32,35 @@ pub fn view(
 ) -> (Retained<NSView>, Vec<ActionButton>) {
     let width = WIDTH - 2.0 * PADDING;
 
-    let heading = label(mtm, &sheet.heading, Style::Bold, width);
+    let heading = label(mtm, &sheet.heading, Style::Heading, width);
     let context = sheet
         .context
         .as_deref()
-        .map(|text| scrolling(mtm, label(mtm, text, Style::Plain, width), MAX_CONTEXT));
-    let body = if sheet.exact {
-        // A left-to-right override on each line stops bidirectional text from
-        // reordering what is shown.
-        let ordered: Vec<String> = sheet
-            .body
-            .split('\n')
-            .map(|line| format!("\u{202D}{line}"))
-            .collect();
-        label(mtm, &ordered.join("\n"), Style::Fixed, width)
-    } else {
-        label(mtm, &sheet.body, Style::Plain, width)
+        .map(|text| plain(mtm, text, width, MAX_CONTEXT));
+    let body = match sheet.format {
+        Format::Plain => plain(mtm, &sheet.body, width, MAX_BODY),
+        Format::Markdown => scrolling(mtm, MAX_BODY, width, |width| {
+            rich::view(mtm, &sheet.body, width)
+        }),
+        Format::Exact => {
+            // A left-to-right override on each line stops bidirectional text
+            // from reordering what is shown.
+            let ordered: Vec<String> = sheet
+                .body
+                .split('\n')
+                .map(|line| format!("\u{202D}{line}"))
+                .collect();
+            let ordered = ordered.join("\n");
+            scrolling(mtm, MAX_BODY, width, |width| {
+                Retained::into_super(Retained::into_super(label(
+                    mtm,
+                    &ordered,
+                    Style::Fixed,
+                    width,
+                )))
+            })
+        }
     };
-    let body = scrolling(mtm, body, MAX_BODY);
 
     let heading_height = heading.frame().size.height;
     let body_height = body.frame().size.height;
@@ -105,37 +117,43 @@ pub fn view(
     (glass::background(mtm, &content, RADIUS), buttons)
 }
 
-/// A scroll area showing the start of `text`, at most `max` points tall.
+fn plain(mtm: MainThreadMarker, text: &str, width: f64, max: f64) -> Retained<NSScrollView> {
+    scrolling(mtm, max, width, |width| {
+        Retained::into_super(Retained::into_super(label(mtm, text, Style::Plain, width)))
+    })
+}
+
+/// A scroll area at most `max` points tall, showing the start of a document
+/// that `build` lays out for a given width.
 fn scrolling(
     mtm: MainThreadMarker,
-    text: Retained<NSTextField>,
     max: f64,
+    width: f64,
+    build: impl Fn(f64) -> Retained<NSView>,
 ) -> Retained<NSScrollView> {
-    let size = text.frame().size;
-    let visible = size.height.min(max);
-    let scroll = NSScrollView::initWithFrame(
-        NSScrollView::alloc(mtm),
-        rect(0.0, 0.0, size.width, visible),
-    );
+    let mut document = build(width);
+    let height = document.frame().size.height;
+    let visible = height.min(max);
+    let scroll =
+        NSScrollView::initWithFrame(NSScrollView::alloc(mtm), rect(0.0, 0.0, width, visible));
     scroll.setDrawsBackground(false);
-    if size.height > visible {
+    if height > visible {
         scroll.setHasVerticalScroller(true);
         // A scroller that hides could let the end of a command go unnoticed.
         scroll.setScrollerStyle(NSScrollerStyle::Legacy);
         scroll.setAutohidesScrollers(false);
-        let narrow = size.width - SCROLLER;
-        let fitted = text.sizeThatFits(NSSize::new(narrow, f64::MAX));
-        text.setFrameSize(NSSize::new(narrow, fitted.height));
+        document = build(width - SCROLLER);
     }
-    // A text field is a flipped view, so the scroll view opens at its start.
-    scroll.setDocumentView(Some(&text));
+    // Every document is a flipped view, so the scroll view opens at its start.
+    scroll.setDocumentView(Some(&document));
     scroll
 }
 
 #[derive(Clone, Copy)]
 enum Style {
     Plain,
-    Bold,
+    /// A quiet title above the text it introduces.
+    Heading,
     Fixed,
 }
 
@@ -147,11 +165,15 @@ fn label(mtm: MainThreadMarker, text: &str, style: Style, width: f64) -> Retaine
     let regular = unsafe { objc2_app_kit::NSFontWeightRegular };
     let font = match style {
         Style::Plain => NSFont::systemFontOfSize(size),
-        Style::Bold => NSFont::boldSystemFontOfSize(size),
+        Style::Heading => NSFont::boldSystemFontOfSize(NSFont::smallSystemFontSize()),
         Style::Fixed => NSFont::monospacedSystemFontOfSize_weight(size, regular),
     };
     field.setFont(Some(&font));
-    field.setTextColor(Some(&NSColor::labelColor()));
+    let color = match style {
+        Style::Heading => NSColor::secondaryLabelColor(),
+        Style::Plain | Style::Fixed => NSColor::labelColor(),
+    };
+    field.setTextColor(Some(&color));
     // Selecting text would need keyboard focus; the Copy button replaces it.
     field.setSelectable(false);
     let fitted = field.sizeThatFits(NSSize::new(width, f64::MAX));

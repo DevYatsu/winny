@@ -12,6 +12,7 @@ pub mod listener;
 pub mod log;
 pub mod panel;
 pub mod render;
+mod rich;
 pub mod sheet;
 mod shell;
 mod sound;

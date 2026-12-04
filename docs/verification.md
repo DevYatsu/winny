@@ -109,3 +109,10 @@ The HUD is a circle with its own shape per state: a five-bar waveform (listening
 - [ ] The bars move smoothly and the dots pulse in the running app.
 - [ ] The round Liquid Glass background looks right over your desktop.
 - [ ] The HUD appears in the middle of the screen, with cards and answers under it. It moves up only for a sheet too tall to fit below.
+
+## Markdown in answers
+
+Unit tests cover parsing and highlighting. One dark-mode bubble was checked off screen.
+
+- [ ] A real answer with a title, a list and a code block reads well in light and dark mode.
+- [ ] A long answer opens at its start and scrolls.

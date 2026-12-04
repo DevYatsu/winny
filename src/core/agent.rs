@@ -3,6 +3,7 @@
 use super::llm::{LlmClient, Message, Request};
 use super::registry::Registry;
 use super::session::{SessionEvent, StepResult};
+use super::tool::Status;
 
 /// Upper bound on model requests in one session.
 pub const MAX_TURNS: u32 = 8;
@@ -36,6 +37,7 @@ impl Conversation {
             self.messages.push(Message::ToolResult {
                 call_id: step.call_id.clone(),
                 content,
+                is_error: step.result.status == Status::Error,
             });
         }
     }

@@ -13,8 +13,7 @@ use super::desktop::MacDesktop;
 use super::shell::RunCommand;
 use super::spotify::SpotifyControl;
 use crate::adapters::config_file;
-use crate::adapters::openai::{OpenAiClient, TIMEOUT};
-use crate::adapters::tools;
+use crate::adapters::{llm_client, tools};
 use crate::core::agent::Conversation;
 use crate::core::llm::LlmClient;
 use crate::core::registry::Registry;
@@ -53,12 +52,12 @@ impl Brain {
     /// without a restart.
     pub fn ask(&mut self, session: SessionId, transcript: String) {
         self.cancel();
-        let client = config_file::load()
-            .and_then(|settings| OpenAiClient::new(settings.config, TIMEOUT).map_err(|e| e.0));
+        let client =
+            config_file::load().and_then(|settings| llm_client(settings.config).map_err(|e| e.0));
         match client {
             Ok(client) => {
                 self.live = Some(Live {
-                    client: Arc::new(client),
+                    client,
                     conversation: Arc::new(Mutex::new(Conversation::new(transcript))),
                     tools: Arc::new(
                         tools::standard(Arc::new(MacDesktop))

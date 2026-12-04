@@ -28,7 +28,11 @@ pub struct ModelTurn {
 pub enum Message {
     User(String),
     Assistant(ModelTurn),
-    ToolResult { call_id: String, content: String },
+    ToolResult {
+        call_id: String,
+        content: String,
+        is_error: bool,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]

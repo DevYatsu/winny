@@ -5,11 +5,25 @@ use std::fmt;
 pub const DEFAULT_ENDPOINT: &str = "https://openrouter.ai/api/v1";
 pub const DEFAULT_MODEL: &str = "deepseek/deepseek-v4.1-flash";
 pub const DEFAULT_HOTKEY: &str = "option+a";
+pub const ANTHROPIC_ENDPOINT: &str = "https://api.anthropic.com/v1";
+pub const ANTHROPIC_MODEL: &str = "claude-opus-5-5";
+
+/// The API format the endpoint speaks.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Provider {
+    #[default]
+    OpenAi,
+    Anthropic,
+}
 
 pub const SAMPLE: &str = r#"# winny settings. Every key is optional.
 
+# "openai" for any OpenAI-compatible endpoint, or "anthropic".
+provider = "openai"
+
 # The endpoint and model need tool support. The recommended setup is DeepSeek
-# through OpenRouter. A local server works too.
+# through OpenRouter. A local server works too. For Anthropic, change provider
+# and remove endpoint and model to get its defaults.
 endpoint = "https://openrouter.ai/api/v1"
 model = "deepseek/deepseek-v4.1-flash"
 
@@ -56,6 +70,7 @@ impl fmt::Debug for ApiKey {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Config {
+    pub provider: Provider,
     pub endpoint: String,
     pub model: String,
     pub api_key: ApiKey,
@@ -68,6 +83,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            provider: Provider::OpenAi,
             endpoint: DEFAULT_ENDPOINT.into(),
             model: DEFAULT_MODEL.into(),
             api_key: ApiKey::default(),
@@ -89,6 +105,7 @@ impl Config {
             format!("line {line}: {}", e.message())
         })?;
         let mut config = Self::default();
+        let (mut has_endpoint, mut has_model) = (false, false);
         for (key, value) in table {
             let value = value
                 .as_str()
@@ -96,15 +113,39 @@ impl Config {
                 .trim()
                 .to_owned();
             match key.as_str() {
-                "endpoint" => config.endpoint = endpoint(value)?,
-                "model" => config.model = non_empty("model", value)?,
+                "provider" => config.provider = provider(&value)?,
+                "endpoint" => {
+                    config.endpoint = endpoint(value)?;
+                    has_endpoint = true;
+                }
+                "model" => {
+                    config.model = non_empty("model", value)?;
+                    has_model = true;
+                }
                 "api_key" => config.api_key = ApiKey(value),
                 "language" => config.language = language(value)?,
                 "hotkey" => config.hotkey = non_empty("hotkey", value)?,
                 _ => return Err(format!("unknown key `{key}`")),
             }
         }
+        // Each provider has its own defaults.
+        if config.provider == Provider::Anthropic {
+            if !has_endpoint {
+                config.endpoint = ANTHROPIC_ENDPOINT.into();
+            }
+            if !has_model {
+                config.model = ANTHROPIC_MODEL.into();
+            }
+        }
         Ok(config)
+    }
+}
+
+fn provider(value: &str) -> Result<Provider, String> {
+    match value {
+        "openai" => Ok(Provider::OpenAi),
+        "anthropic" => Ok(Provider::Anthropic),
+        _ => Err("`provider` must be openai or anthropic".into()),
     }
 }
 
@@ -162,9 +203,26 @@ mod tests {
     }
 
     #[test]
+    fn switching_provider_switches_the_defaults() {
+        let c = Config::parse("provider='anthropic'").unwrap();
+        assert_eq!(c.provider, Provider::Anthropic);
+        assert_eq!(
+            (c.endpoint.as_str(), c.model.as_str()),
+            (ANTHROPIC_ENDPOINT, ANTHROPIC_MODEL)
+        );
+        let c = Config::parse(
+            "model='claude-haiku-5-5'
+provider='anthropic'",
+        )
+        .unwrap();
+        assert_eq!(c.model, "claude-haiku-5-5");
+    }
+
+    #[test]
     fn errors_name_the_key() {
         for (text, key) in [
             ("colour='red'", "colour"),
+            ("provider='other'", "provider"),
             ("model=3", "model"),
             ("model=''", "model"),
             ("endpoint='ftp://x'", "endpoint"),

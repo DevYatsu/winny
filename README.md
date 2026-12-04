@@ -46,8 +46,12 @@ Settings live in `~/.config/voice-assistant/config.toml`. winny writes this samp
 ```toml
 # winny settings. Every key is optional.
 
+# "openai" for any OpenAI-compatible endpoint, or "anthropic".
+provider = "openai"
+
 # The endpoint and model need tool support. The recommended setup is DeepSeek
-# through OpenRouter. A local server works too.
+# through OpenRouter. A local server works too. For Anthropic, change provider
+# and remove endpoint and model to get its defaults.
 endpoint = "https://openrouter.ai/api/v1"
 model = "deepseek/deepseek-v4.1-flash"
 
@@ -68,3 +72,7 @@ hotkey = "option+a"
 - The speech language must support on-device recognition on your Mac. The chosen model must also handle that language.
 - With a remote endpoint, the text of your request leaves your Mac. Clipboard text, selected text and command output leave it too when a request involves them.
 - winny logs a warning if other users can read a file that holds a key. Restrict it with `chmod 600`.
+
+### Anthropic
+
+Set `provider = "anthropic"`, your Anthropic `api_key`, and remove `endpoint` and `model`. winny then uses `https://api.anthropic.com/v1` and `claude-opus-5-5`. With that endpoint and a model that supports it, winny asks for server-side fallback (beta): if the model declines a request, Anthropic retries it on another Claude model.

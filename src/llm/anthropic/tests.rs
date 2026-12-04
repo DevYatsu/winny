@@ -20,6 +20,7 @@ fn the_request_replays_the_turn_and_groups_results() {
         call_id: id.into(),
         content: "r".into(),
         is_error,
+        image: None,
     };
     let messages = [
         Message::User("hi".into()),
@@ -41,12 +42,14 @@ fn the_request_replays_the_turn_and_groups_results() {
             tools: &tools,
         },
     );
-    assert_eq!(body["system"], "s");
+    assert_eq!(body["system"][0]["text"], "s");
+    assert_eq!(body["system"][0]["cache_control"]["type"], "ephemeral");
     assert_eq!(body["messages"].as_array().unwrap().len(), 3);
     assert_eq!(body["messages"][1]["content"][0]["signature"], "sig");
     assert_eq!(body["messages"][2]["content"][0]["tool_use_id"], "a");
     assert_eq!(body["messages"][2]["content"][1]["is_error"], true);
     assert_eq!(body["tools"][0]["input_schema"]["type"], "object");
+    assert_eq!(body["tools"][0]["cache_control"]["type"], "ephemeral");
 }
 
 #[test]
@@ -93,7 +96,7 @@ fn a_streamed_reply_rebuilds_blocks_for_replay() {
     let sink = |piece: &str| seen.lock().unwrap().push_str(piece);
     let mut whole = Assembly::default();
     for event in [
-        r#"{"type":"message_start","message":{"role":"assistant","content":[],"stop_reason":null}}"#,
+        r#"{"type":"message_start","message":{"role":"assistant","content":[],"stop_reason":null,"usage":{"input_tokens":100,"cache_read_input_tokens":80,"cache_creation_input_tokens":20}}}"#,
         r#"{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}"#,
         r#"{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"hmm"}}"#,
         r#"{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig"}}"#,
@@ -105,7 +108,7 @@ fn a_streamed_reply_rebuilds_blocks_for_replay() {
         r#"{"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"name\":"}}"#,
         r#"{"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"\"Notes\"}"}}"#,
         r#"{"type":"content_block_stop","index":2}"#,
-        r#"{"type":"message_delta","delta":{"stop_reason":"tool_use"}}"#,
+        r#"{"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":42}}"#,
     ] {
         whole
             .add(serde_json::from_str(event).unwrap(), &sink)
@@ -118,4 +121,9 @@ fn a_streamed_reply_rebuilds_blocks_for_replay() {
     assert_eq!(turn.calls[0].arguments, r#"{"name":"Notes"}"#);
     assert_eq!(turn.replay[0]["thinking"], "hmm");
     assert_eq!(turn.replay[0]["signature"], "sig");
+    let usage = turn.usage.unwrap();
+    assert_eq!(usage.input_tokens, 100);
+    assert_eq!(usage.output_tokens, 42);
+    assert_eq!(usage.cache_read_tokens, 80);
+    assert_eq!(usage.cache_write_tokens, 20);
 }

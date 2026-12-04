@@ -4,11 +4,26 @@ pub mod clipboard;
 #[cfg(target_os = "macos")]
 pub mod computer;
 #[cfg(target_os = "macos")]
+pub mod context;
+#[cfg(target_os = "macos")]
 pub mod desktop;
+#[cfg(target_os = "macos")]
+pub mod device;
+pub mod dictate;
+pub mod mcp;
+pub mod memory;
+#[cfg(target_os = "macos")]
+pub mod notes;
 mod open_url;
+#[cfg(target_os = "macos")]
+pub mod pim;
 pub mod registry;
 pub mod reveal;
 pub mod schema;
+#[cfg(target_os = "macos")]
+pub mod screen;
+#[cfg(target_os = "macos")]
+pub mod search_files;
 pub mod selection;
 #[cfg(target_os = "macos")]
 pub mod settings;
@@ -16,7 +31,15 @@ pub mod settings;
 pub mod shell;
 pub mod shell_allowlist;
 #[cfg(target_os = "macos")]
+pub mod shortcuts;
+#[cfg(target_os = "macos")]
 pub mod spotify;
+#[cfg(target_os = "macos")]
+pub mod timer;
+pub mod untrusted;
+pub mod web;
+#[cfg(target_os = "macos")]
+pub mod window_mgmt;
 pub mod windows;
 
 use std::sync::Arc;
@@ -47,6 +70,10 @@ pub struct ToolResult {
     pub code: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    /// Optional image attachment forwarded to multimodal providers alongside
+    /// the serialized tool result text.
+    #[serde(skip)]
+    pub image: Option<crate::llm::ImageAttachment>,
 }
 
 impl ToolResult {
@@ -56,6 +83,21 @@ impl ToolResult {
             content: content.into(),
             code: None,
             message: None,
+            image: None,
+        }
+    }
+
+    pub fn ok_with_image(
+        content: impl Into<String>,
+        media_type: &'static str,
+        base64: String,
+    ) -> Self {
+        Self {
+            status: Status::Ok,
+            content: content.into(),
+            code: None,
+            message: None,
+            image: Some(crate::llm::ImageAttachment { media_type, base64 }),
         }
     }
 
@@ -65,6 +107,7 @@ impl ToolResult {
             content: String::new(),
             code: Some(code),
             message: Some(message.into()),
+            image: None,
         }
     }
 }
@@ -135,13 +178,14 @@ pub trait Tool: Send + Sync {
 /// Portable tools for one session: tools may keep state between their calls.
 pub fn standard(desktop: Arc<dyn Desktop>) -> Registry {
     let text = Arc::new(clipboard::SystemClipboard);
-    let selected = Selection::new(desktop, text.clone());
+    let selected = Selection::new(desktop.clone(), text.clone());
     Registry::default()
         .with(open_url::OpenUrl)
         .with(clipboard::GetClipboard(text.clone()))
-        .with(clipboard::SetClipboard(text))
+        .with(clipboard::SetClipboard(text.clone()))
         .with(selection::GetSelection(selected.clone()))
         .with(selection::ReplaceSelection(selected))
+        .with(dictate::TypeText::new(desktop, text))
 }
 
 /// Full macOS toolset for one session.
@@ -157,6 +201,20 @@ pub fn build() -> Registry {
         .with(computer::MediaControl)
         .with(computer::Volume)
         .with(computer::SystemAction)
+        .with(window_mgmt::ManageWindow)
+        .with(device::DeviceControl)
+        .with(context::GetActiveContext)
+        .with(timer::SetTimer)
+        .with(shortcuts::RunShortcut)
+        .with(pim::Calendar)
+        .with(pim::Reminders)
+        .with(notes::Notes)
+        .with(search_files::SearchFiles)
+        .with(web::WebSearch)
+        .with(web::FetchUrl)
+        .with(memory::Memory)
+        .with(screen::CaptureScreen)
+        .with(mcp::Mcp)
         .with(windows::webview::ListWindows)
         .with(windows::webview::ReadWindow)
         .with(windows::webview::WriteWindow)

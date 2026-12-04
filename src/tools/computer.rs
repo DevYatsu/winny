@@ -297,10 +297,8 @@ impl Tool for OpenPath {
     }
 
     fn description(&self) -> &'static str {
-        "Open a folder or file on this Mac. Give its name as the user said it (Programming, \
-         Downloads, report.pdf) or a path; winny finds it in the home folder. Folders open \
-         in Finder and files in their usual app, unless the user names an app (open \
-         Programming in Visual Studio Code). With app Finder, a file is shown in its folder."
+        "Open a file or folder by name or path (searched under ~). Pass `app` only if named \
+         (app=\"Finder\" reveals a file)."
     }
 
     fn parameters_schema(&self) -> Value {

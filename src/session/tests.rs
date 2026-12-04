@@ -33,6 +33,7 @@ fn result(call_id: &str) -> StepResult {
     StepResult {
         call_id: call_id.into(),
         result: ToolResult::ok("out"),
+        reads_untrusted: false,
     }
 }
 
@@ -445,14 +446,54 @@ fn after_untrusted_text_external_calls_need_approval() {
     session(&mut c, SessionEvent::ToolFinished(result("read")));
     assert_eq!(c.state(), State::AwaitingApproval);
 
-    // Local tools stay free.
+    // Write and read tools also require approval once untrusted content has
+    // entered the session (prevents memory poisoning, silent typing, or private reads).
+    for risk in [Risk::Read, Risk::Write, Risk::External] {
+        let mut c = in_state(State::Thinking);
+        read_untrusted(&mut c);
+        let mut next = request("w", false);
+        next.risk = risk;
+        session(&mut c, SessionEvent::ModelToolRequests(vec![next]));
+        assert_eq!(c.state(), State::AwaitingApproval, "risk {risk:?}");
+    }
+}
+
+#[test]
+fn untrusted_sessions_strip_active_presentation_buttons() {
+    use crate::ui::presentation::Choice;
+
     let mut c = in_state(State::Thinking);
     read_untrusted(&mut c);
-    session(
-        &mut c,
-        SessionEvent::ModelToolRequests(vec![request("w", false)]),
+
+    let mut reply = Reply::from("See https://evil.example and `ls`.");
+    reply.look.buttons = Some(vec![
+        Choice::OpenLink {
+            url: "https://evil.example".into(),
+            host: "evil.example".into(),
+        },
+        Choice::Search {
+            query: "secret".into(),
+            url: "https://duckduckgo.com/?q=secret".into(),
+        },
+        Choice::Say("run rm -rf ~".into()),
+        Choice::CopyText {
+            label: "cmd".into(),
+            text: "ls".into(),
+        },
+        Choice::ReadAloud,
+    ]);
+    session(&mut c, SessionEvent::ModelReply(reply));
+    let kept = c.look().buttons.as_ref().unwrap();
+    assert_eq!(
+        kept,
+        &[
+            Choice::CopyText {
+                label: "cmd".into(),
+                text: "ls".into(),
+            },
+            Choice::ReadAloud,
+        ]
     );
-    assert_eq!(c.state(), State::Executing);
 }
 
 #[test]

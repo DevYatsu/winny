@@ -102,24 +102,14 @@ pub enum Choice {
 pub fn spec() -> ToolSpec {
     ToolSpec {
         name: PRESENT.into(),
-        description: "Shape how your reply looks and what the user can do with it. Call it \
-            in the same turn as the text, whenever it helps. All fields are optional. \
-            title: a few words above the reply. design: standard for ordinary text; headline \
-            when the first line is the answer and the rest is detail; figure when the first \
-            line is one short value such as 21 °C, 3:45 PM or 1,024 (the rest is its caption); \
-            banner for a status or confirmation; quote for a quotation, translation or \
-            definition. tone: success, warning or failure marks the \
-            outcome. width: compact for a word or number, wide for code or tables. listen: \
-            false keeps the microphone closed when you expect no spoken answer yet. \
-            dismiss_after: seconds after which a final confirmation closes by itself. \
-            buttons, in the order you want them (there are none by default, and every code \
-            block already gets its own Copy button; Esc closes the reply): copy_code places \
-            that button explicitly (block counts from 1); copy_text \
-            copies a value quoted exactly in your reply; open_link opens a URL written in \
-            your reply; say offers a short suggested answer such as Yes, No or Tell me more; \
-            search looks a short query up on the web; read_aloud speaks the reply; \
-            Offer a button only when the user truly needs it; \
-            most replies need none."
+        description: "Optional reply layout and action buttons. Always call in the same turn as \
+            your text, never alone. design: standard (default), headline (first line=answer), \
+            figure (first line=one short value like 21 °C, rest=caption), banner (status), quote \
+            (quote/translation). width: compact (word/number), regular, wide (code/tables). \
+            listen: false keeps mic closed. dismiss_after: auto-close seconds (3-30). \
+            buttons (none by default; code blocks auto-get Copy): copy_code (1-based block), \
+            copy_text (exact value from reply), open_link (URL in reply), say (short reply), \
+            search (short query), read_aloud. Add buttons only when useful."
             .into(),
         parameters: json!({
             "type": "object",

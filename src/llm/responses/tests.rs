@@ -25,6 +25,7 @@ fn the_request_replays_output_items_and_answers_each_call() {
             call_id: "call-1".into(),
             content: "ok".into(),
             is_error: false,
+            image: None,
         },
     ];
     let tools = [ToolSpec {
@@ -73,15 +74,17 @@ fn a_streamed_reply_ends_with_the_whole_response() {
         r#"{"type":"response.created","response":{"status":"in_progress"}}"#,
         r#"{"type":"response.output_text.delta","delta":"Hi "}"#,
         r#"{"type":"response.output_text.delta","delta":"there"}"#,
-        r#"{"type":"response.completed","response":{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"Hi there"}]}]}}"#,
+        r#"{"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":500,"output_tokens":25,"input_tokens_details":{"cached_tokens":400}},"output":[{"type":"message","content":[{"type":"output_text","text":"Hi there"}]}]}}"#,
     ] {
         final_response(serde_json::from_str(event).unwrap(), &sink, &mut last).unwrap();
     }
     assert_eq!(*seen.lock().unwrap(), "Hi there");
-    assert_eq!(
-        parse(&last.unwrap()).unwrap().text.as_deref(),
-        Some("Hi there")
-    );
+    let turn = parse(&last.unwrap()).unwrap();
+    assert_eq!(turn.text.as_deref(), Some("Hi there"));
+    let usage = turn.usage.unwrap();
+    assert_eq!(usage.input_tokens, 500);
+    assert_eq!(usage.output_tokens, 25);
+    assert_eq!(usage.cache_read_tokens, 400);
     let error = serde_json::json!({"type": "error", "message": "rate limited"});
     assert!(
         final_response(error, &sink, &mut None)

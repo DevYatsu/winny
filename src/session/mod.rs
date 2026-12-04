@@ -13,7 +13,7 @@ use std::collections::VecDeque;
 use crate::config::settings::is_settings_request;
 use crate::listen::chime::Chime;
 use crate::tools::{Risk, ToolResult};
-use crate::ui::presentation::{self, Presentation};
+use crate::ui::presentation::{self, Choice, Presentation};
 
 /// Identifies one session. Adapters echo it back on every event they send,
 /// which lets the controller drop events from a cancelled session.
@@ -66,6 +66,8 @@ pub struct Step {
 pub struct StepResult {
     pub call_id: String,
     pub result: ToolResult,
+    /// Whether the tool that produced this result can carry untrusted data.
+    pub reads_untrusted: bool,
 }
 
 /// Events caused directly by the user.
@@ -358,7 +360,8 @@ impl SessionController {
             (SessionEvent::SilenceAfterSpeech, FollowUp) => self.send_follow_up(fx),
             (SessionEvent::NoSpeechTimeout, FollowUp) => self.stop_waiting(fx),
             (SessionEvent::ModelText(text), Thinking) => self.session.streamed = text,
-            (SessionEvent::ModelReply(reply), Thinking) => {
+            (SessionEvent::ModelReply(mut reply), Thinking) => {
+                self.sanitize_presentation(&mut reply.look);
                 self.session.open = true;
                 self.session.message = reply.text;
                 self.session.look = reply.look;
@@ -374,7 +377,8 @@ impl SessionController {
                 fx.push(Effect::StopListening);
                 self.end(fx);
             }
-            (SessionEvent::ModelAnswer(reply), Thinking) => {
+            (SessionEvent::ModelAnswer(mut reply), Thinking) => {
+                self.sanitize_presentation(&mut reply.look);
                 // A finished conversation gets out of the way once read.
                 let dismiss = reply
                     .look
@@ -563,10 +567,10 @@ impl SessionController {
     fn advance(&mut self, fx: &mut Vec<Effect>) {
         match self.session.pending.pop_front() {
             Some(mut step) => {
-                // The trust rule: after reading text that could carry injected
-                // instructions, nothing leaves the device unapproved.
-                step.request.needs_approval |=
-                    self.session.holds_untrusted_text && step.request.risk == Risk::External;
+                // The trust rule: once any untrusted content enters the session,
+                // every subsequent tool call (read, write, or external) requires
+                // explicit user approval.
+                step.request.needs_approval |= self.session.holds_untrusted_text;
                 let needs_approval = step.request.needs_approval;
                 self.session.current = Some(step);
                 if needs_approval {
@@ -597,7 +601,7 @@ impl SessionController {
         }
     }
 
-    fn finish_step(&mut self, result: StepResult, fx: &mut Vec<Effect>) {
+    fn finish_step(&mut self, mut result: StepResult, fx: &mut Vec<Effect>) {
         let Some(step) = &self.session.current else {
             return;
         };
@@ -605,10 +609,28 @@ impl SessionController {
         if step.request.call_id != result.call_id {
             return;
         }
-        self.session.holds_untrusted_text |= step.request.reads_untrusted;
+        result.reads_untrusted |= step.request.reads_untrusted;
+        self.session.holds_untrusted_text |= result.reads_untrusted;
         self.session.last_output = Some((step.clone(), result.result.clone()));
         self.session.results.push(result);
         self.advance(fx);
+    }
+
+    /// Strips active navigation and speech-injection buttons from replies once
+    /// untrusted content has entered the session, so injected instructions
+    /// cannot plant click-to-exfiltrate links or forged follow-up commands.
+    fn sanitize_presentation(&self, look: &mut Presentation) {
+        if !self.session.holds_untrusted_text {
+            return;
+        }
+        if let Some(buttons) = &mut look.buttons {
+            buttons.retain(|b| {
+                !matches!(
+                    b,
+                    Choice::OpenLink { .. } | Choice::Search { .. } | Choice::Say(_)
+                )
+            });
+        }
     }
 
     /// Rejecting drops the step and all that follow, and winny gets out of

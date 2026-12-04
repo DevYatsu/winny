@@ -94,6 +94,7 @@ fn the_request_carries_history_and_tools() {
             call_id: "1".into(),
             content: "ok".into(),
             is_error: false,
+            image: None,
         },
     ];
     let tools = [ToolSpec {

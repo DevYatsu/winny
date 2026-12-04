@@ -5,7 +5,9 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use super::http;
-use super::{BoxFuture, LlmClient, LlmError, Message, ModelTurn, Request, TextSink, ToolCall};
+use super::{
+    BoxFuture, LlmClient, LlmError, Message, ModelTurn, Request, TextSink, ToolCall, Usage,
+};
 use crate::config::Config;
 
 pub struct OpenAiClient {
@@ -67,15 +69,30 @@ impl LlmClient for OpenAiClient {
 
 fn body(model: &str, request: &Request<'_>) -> Value {
     let mut messages = vec![json!({"role": "system", "content": request.system})];
-    messages.extend(request.messages.iter().map(|m| match m {
-        Message::User(text) => json!({"role": "user", "content": text}),
-        Message::Assistant(turn) => turn.replay.clone(),
-        Message::ToolResult {
-            call_id, content, ..
-        } => {
-            json!({"role": "tool", "tool_call_id": call_id, "content": content})
+    for m in request.messages {
+        match m {
+            Message::User(text) => messages.push(json!({"role": "user", "content": text})),
+            Message::Assistant(turn) => messages.push(turn.replay.clone()),
+            Message::ToolResult {
+                call_id,
+                content,
+                image,
+                ..
+            } => {
+                messages.push(json!({"role": "tool", "tool_call_id": call_id, "content": content}));
+                if let Some(img) = image {
+                    let data_url = format!("data:{};base64,{}", img.media_type, img.base64);
+                    messages.push(json!({
+                        "role": "user",
+                        "content": [
+                            {"type": "text", "text": "Attached image from the tool output above."},
+                            {"type": "image_url", "image_url": {"url": data_url}}
+                        ]
+                    }));
+                }
+            }
         }
-    }));
+    }
     let mut body = json!({"model": model, "messages": messages});
     if !request.tools.is_empty() {
         body["tools"] = request
@@ -101,6 +118,7 @@ struct Assembly {
     message: serde_json::Map<String, Value>,
     content: String,
     calls: Vec<(String, String, String)>,
+    usage: Option<Value>,
 }
 
 impl Assembly {
@@ -110,6 +128,9 @@ impl Assembly {
                 "The model request failed: {}",
                 http::error_detail(&event.to_string())
             ));
+        }
+        if let Some(usage) = event.get("usage").filter(|u| u.is_object()) {
+            self.usage = Some(usage.clone());
         }
         let Some(delta) = event["choices"][0]["delta"].as_object() else {
             return Ok(());
@@ -180,7 +201,11 @@ impl Assembly {
             self.message
                 .insert("tool_calls".into(), Value::Array(calls));
         }
-        Some(json!({"choices": [{"message": self.message}]}).to_string())
+        let mut whole = json!({"choices": [{"message": self.message}]});
+        if let Some(usage) = self.usage {
+            whole["usage"] = usage;
+        }
+        Some(whole.to_string())
     }
 }
 
@@ -223,6 +248,28 @@ fn parse(text: &str) -> Result<ModelTurn, String> {
             .map(str::to_owned),
         calls,
         replay: Value::Object(message),
+        usage: parse_usage(&value),
+    })
+}
+
+fn parse_usage(value: &Value) -> Option<Usage> {
+    let usage = value.get("usage")?.as_object()?;
+    let cached = usage
+        .get("prompt_tokens_details")
+        .and_then(|d| d.get("cached_tokens"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    Some(Usage {
+        input_tokens: usage
+            .get("prompt_tokens")
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
+        output_tokens: usage
+            .get("completion_tokens")
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
+        cache_read_tokens: cached,
+        cache_write_tokens: 0,
     })
 }
 

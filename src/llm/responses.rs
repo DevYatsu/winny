@@ -8,7 +8,9 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use super::http;
-use super::{BoxFuture, LlmClient, LlmError, Message, ModelTurn, Request, TextSink, ToolCall};
+use super::{
+    BoxFuture, LlmClient, LlmError, Message, ModelTurn, Request, TextSink, ToolCall, Usage,
+};
 use crate::config::Config;
 
 pub struct ResponsesClient {
@@ -79,10 +81,25 @@ fn body(model: &str, request: &Request<'_>) -> Value {
                 item => input.push(item.clone()),
             },
             Message::ToolResult {
-                call_id, content, ..
-            } => input.push(json!({
-                "type": "function_call_output", "call_id": call_id, "output": content,
-            })),
+                call_id,
+                content,
+                image,
+                ..
+            } => {
+                input.push(json!({
+                    "type": "function_call_output", "call_id": call_id, "output": content,
+                }));
+                if let Some(img) = image {
+                    let data_url = format!("data:{};base64,{}", img.media_type, img.base64);
+                    input.push(json!({
+                        "role": "user",
+                        "content": [
+                            {"type": "input_text", "text": "Attached image from the tool output above."},
+                            {"type": "input_image", "image_url": data_url}
+                        ]
+                    }));
+                }
+            }
         }
     }
     let mut body = json!({
@@ -172,6 +189,32 @@ fn parse(text: &str) -> Result<ModelTurn, String> {
         text: (!reply.is_empty()).then(|| reply.to_owned()),
         calls,
         replay: Value::Array(output.clone()),
+        usage: parse_usage(&value),
+    })
+}
+
+fn parse_usage(value: &Value) -> Option<Usage> {
+    let usage = value.get("usage")?.as_object()?;
+    let input_tokens = usage
+        .get("input_tokens")
+        .or_else(|| usage.get("prompt_tokens"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let output_tokens = usage
+        .get("output_tokens")
+        .or_else(|| usage.get("completion_tokens"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let cache_read_tokens = usage
+        .get("input_tokens_details")
+        .and_then(|d| d.get("cached_tokens"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    Some(Usage {
+        input_tokens,
+        output_tokens,
+        cache_read_tokens,
+        cache_write_tokens: 0,
     })
 }
 

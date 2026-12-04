@@ -461,7 +461,8 @@ impl Tool for ListWindows {
     }
 
     fn declaration(&self) -> Declaration {
-        declaration(Risk::Read, false, false, 8 * 1024)
+        // Window titles come from disk and may carry injected text.
+        declaration(Risk::Read, false, true, 8 * 1024)
     }
 
     fn preview(&self, _arguments: &Value) -> Preview {
@@ -551,25 +552,13 @@ impl Tool for WriteWindow {
     }
 
     fn description(&self) -> &'static str {
-        "Build an app, tool or widget the user asks for as a window of its own, or replace \
-         its whole page, and show it at once. This is how winny makes apps: a real web app \
-         in one HTML page that looks like a native Mac app, with working JavaScript, never \
-         a placeholder. \
-         Choose the window design deliberately with `chrome`, `floating` and `resizable`: \
-         use `integrated` (default) for most apps so the page fills the whole window behind \
-         transparent traffic lights—pad top content with `var(--winny-top-inset)` (28px in \
-         integrated mode, 0px otherwise) so controls never collide with the traffic lights; \
-         use `borderless` with `floating: true` for compact widgets like timers, stopwatches \
-         or clocks so there is no title bar at all; use `standard` only for classic utility \
-         windows that want a separate title bar. Every window is draggable by its background. \
-         The window stays across launches. Write a complete, polished HTML page with inline \
-         CSS and JavaScript. It has no network: use no external scripts, fonts or images; draw \
-         with CSS or inline SVG. Use font-family: -apple-system, system-ui; generous spacing; \
-         and support light and dark mode with prefers-color-scheme. To keep data across \
-         launches (a checklist, notes, settings), read window.winny.data (null at first) and \
-         call window.winny.save(value) with any JSON value whenever it changes. Links and \
-         forms cannot leave the page. Keep the page compact: it is written in one reply. For \
-         a small change, prefer edit_window."
+        "Create or replace a persistent native-style Mac app/widget as a single self-contained \
+         HTML page with inline CSS/JS (no network or external assets; use CSS/inline SVG, \
+         -apple-system font, prefers-color-scheme light/dark). chrome: integrated (default; pad \
+         top with var(--winny-top-inset) for traffic lights), borderless (pair with floating:true \
+         for compact widgets like timers/clocks), or standard. Persist JSON state via \
+         window.winny.data and window.winny.save(val). Keep compact; use edit_window for small \
+         changes."
     }
 
     fn parameters_schema(&self) -> Value {
@@ -579,20 +568,19 @@ impl Tool for WriteWindow {
                 "id": {"type": "string", "maxLength": 40, "description": ID},
                 "title": {"type": "string", "maxLength": 60},
                 "html": {"type": "string", "maxLength": MAX_PAGE},
-                "width": {"type": "integer", "description": "Content width in points, 200 to 1600"},
-                "height": {"type": "integer", "description": "Content height in points, 200 to 1600"},
+                "width": {"type": "integer", "description": "200-1600 pt"},
+                "height": {"type": "integer", "description": "200-1600 pt"},
                 "chrome": {
                     "type": "string",
-                    "enum": ["integrated", "borderless", "standard"],
-                    "description": "Window frame style: integrated (default, full-size content behind traffic lights), borderless (no title bar, ideal for widgets like timers), or standard (classic title bar)."
+                    "enum": ["integrated", "borderless", "standard"]
                 },
                 "floating": {
                     "type": "boolean",
-                    "description": "Keep the window above other windows (true for timers or widgets; default false)."
+                    "description": "Always on top (default false)"
                 },
                 "resizable": {
                     "type": "boolean",
-                    "description": "Allow resizing the window (default true; false for fixed-size compact widgets)."
+                    "description": "Resizable (default true)"
                 },
             },
             "required": ["id", "title", "html"],
@@ -706,9 +694,11 @@ impl Tool for EditWindow {
     }
 
     fn preview(&self, arguments: &Value) -> Preview {
+        let find = arguments["find"].as_str().unwrap_or_default();
+        let replace = arguments["replace"].as_str().unwrap_or_default();
         Preview {
             title: format!("Edit window {}", id_of(arguments)),
-            input: arguments["replace"].as_str().unwrap_or_default().into(),
+            input: format!("--- find ---\n{find}\n+++ replace +++\n{replace}"),
         }
     }
 

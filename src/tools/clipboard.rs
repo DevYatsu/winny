@@ -9,7 +9,7 @@ use super::{Declaration, Preview, Risk, Tool, ToolResult};
 use crate::llm::BoxFuture;
 
 /// Largest clipboard text, in bytes, in either direction.
-pub const CAP: usize = 16 * 1024;
+pub const CAP: usize = 8 * 1024;
 
 /// Text clipboard port, so tests never touch the user's clipboard.
 pub trait TextClipboard: Send + Sync {

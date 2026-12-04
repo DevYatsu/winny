@@ -94,11 +94,8 @@ impl Tool for RunCommand {
     }
 
     fn description(&self) -> &'static str {
-        "Run one zsh command from the user's home directory. Safe read-only commands (such as \
-         date, ls, find without destructive flags, mdfind, git status) run right away; other \
-         commands ask the user for approval. Each call is a new shell, so `cd` does not carry \
-         over. For a multi-step task, call this once per step. Not for building apps, tools or \
-         windows the user asks for: those are web apps made with write_window."
+        "Run one zsh command from ~ (stateless; each call is a fresh shell). Read-only commands \
+         run immediately; others require approval. Not for building apps/widgets (use write_window)."
     }
 
     fn parameters_schema(&self) -> Value {

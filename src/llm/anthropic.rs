@@ -5,7 +5,9 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use super::http;
-use super::{BoxFuture, LlmClient, LlmError, Message, ModelTurn, Request, TextSink, ToolCall};
+use super::{
+    BoxFuture, LlmClient, LlmError, Message, ModelTurn, Request, TextSink, ToolCall, Usage,
+};
 use crate::config::Config;
 
 const VERSION: &str = "2026-10-21";
@@ -101,11 +103,26 @@ fn body(model: &str, request: &Request<'_>) -> Value {
             call_id,
             content,
             is_error,
+            image,
         } = message
         {
+            let result_content = match image {
+                Some(img) => json!([
+                    {"type": "text", "text": content},
+                    {
+                        "type": "image",
+                        "source": {
+                            "type": "base64",
+                            "media_type": img.media_type,
+                            "data": img.base64,
+                        }
+                    }
+                ]),
+                None => json!(content),
+            };
             results.push(json!({
                 "type": "tool_result", "tool_use_id": call_id,
-                "content": content, "is_error": is_error,
+                "content": result_content, "is_error": is_error,
             }));
             continue;
         }
@@ -121,15 +138,30 @@ fn body(model: &str, request: &Request<'_>) -> Value {
     let mut body = json!({
         "model": model,
         "max_tokens": MAX_TOKENS,
-        "system": request.system,
+        "system": [{
+            "type": "text",
+            "text": request.system,
+            "cache_control": {"type": "ephemeral"},
+        }],
         "messages": messages,
     });
     if !request.tools.is_empty() {
+        let last = request.tools.len() - 1;
         body["tools"] = request
             .tools
             .iter()
-            .map(|t| {
-                json!({"name": t.name, "description": t.description, "input_schema": t.parameters})
+            .enumerate()
+            .map(|(i, t)| {
+                let mut tool = json!({
+                    "name": t.name,
+                    "description": t.description,
+                    "input_schema": t.parameters,
+                });
+                // Cache the static tool list prefix across turns and sessions.
+                if i == last {
+                    tool["cache_control"] = json!({"type": "ephemeral"});
+                }
+                tool
             })
             .collect();
     }
@@ -235,6 +267,16 @@ impl Assembly {
                 if let Some(stop) = event["delta"].get("stop_reason") {
                     self.message["stop_reason"] = stop.clone();
                 }
+                if let Some(delta_usage) = event.get("usage").and_then(Value::as_object) {
+                    if !self.message["usage"].is_object() {
+                        self.message["usage"] = json!({});
+                    }
+                    if let Some(target) = self.message["usage"].as_object_mut() {
+                        for (k, v) in delta_usage {
+                            target.insert(k.clone(), v.clone());
+                        }
+                    }
+                }
             }
             "error" => {
                 return Err(format!(
@@ -287,6 +329,26 @@ fn parse(text: &str) -> Result<ModelTurn, String> {
         text: Some(reply).filter(|t| !t.is_empty()),
         calls,
         replay: Value::Array(content),
+        usage: parse_usage(&value),
+    })
+}
+
+fn parse_usage(value: &Value) -> Option<Usage> {
+    let usage = value.get("usage")?.as_object()?;
+    Some(Usage {
+        input_tokens: usage.get("input_tokens").and_then(Value::as_u64).unwrap_or(0),
+        output_tokens: usage
+            .get("output_tokens")
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
+        cache_read_tokens: usage
+            .get("cache_read_input_tokens")
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
+        cache_write_tokens: usage
+            .get("cache_creation_input_tokens")
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
     })
 }
 

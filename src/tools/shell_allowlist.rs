@@ -63,9 +63,8 @@ fn parse_pipeline(input: &str) -> Result<Vec<Vec<String>>, ()> {
                             i += 1;
                             break;
                         }
-                        // zsh expands command substitution inside double quotes.
-                        '`' => return Err(()),
-                        '$' if chars.get(i + 1) == Some(&'(') => return Err(()),
+                        // zsh expands command and parameter substitutions inside double quotes.
+                        '`' | '$' => return Err(()),
                         '\\' => {
                             i += 1;
                             let next = *chars.get(i).ok_or(())?;
@@ -107,9 +106,8 @@ fn parse_pipeline(input: &str) -> Result<Vec<Vec<String>>, ()> {
                 stages.push(std::mem::take(&mut current_stage));
                 i += 1;
             }
-            // Reject command chaining, subshells, substitutions, and redirections.
-            ';' | '&' | '(' | ')' | '{' | '}' | '`' | '<' => return Err(()),
-            '$' if chars.get(i + 1) == Some(&'(') => return Err(()),
+            // Reject command chaining, subshells, substitutions, parameter expansions, and redirections.
+            ';' | '&' | '(' | ')' | '{' | '}' | '`' | '<' | '$' => return Err(()),
             '>' => {
                 // Allow the common `2>/dev/null` stderr discard when it appears
                 // as a standalone redirection token.
@@ -163,10 +161,11 @@ fn is_safe_stage(tokens: &[String]) -> bool {
         // Pure read-only system, time, file-listing, and text utilities.
         "date" | "cal" | "uptime" | "uname" | "whoami" | "id" | "hostname" | "sw_vers" | "arch"
         | "pwd" | "ls" | "stat" | "file" | "wc" | "du" | "df" | "which" | "whereis" | "type"
-        | "ps" | "pgrep" | "lsof" | "vm_stat" | "mdfind" | "mdls" | "grep" | "rg" | "uniq"
-        | "cut" | "tr" | "head" | "cat" | "echo" | "printf" | "basename" | "dirname"
-        | "realpath" | "readlink" | "diff" | "cmp" | "shasum" | "md5" | "system_profiler" => true,
+        | "ps" | "pgrep" | "lsof" | "vm_stat" | "mdfind" | "mdls" | "grep" | "uniq" | "cut"
+        | "tr" | "head" | "cat" | "echo" | "printf" | "basename" | "dirname" | "realpath"
+        | "readlink" | "diff" | "cmp" | "shasum" | "md5" | "system_profiler" => true,
 
+        "rg" => is_safe_rg(args),
         "find" => is_safe_find(args),
         "sort" => !args
             .iter()
@@ -195,6 +194,16 @@ fn is_safe_stage(tokens: &[String]) -> bool {
         "git" => is_safe_git(args),
         _ => false,
     }
+}
+
+fn is_safe_rg(args: &[String]) -> bool {
+    // `--pre` executes an arbitrary preprocessor command for every matched file.
+    !args.iter().any(|a| {
+        a == "--pre"
+            || a.starts_with("--pre=")
+            || a == "--pre-glob"
+            || a.starts_with("--pre-glob=")
+    })
 }
 
 fn is_safe_find(args: &[String]) -> bool {
@@ -266,7 +275,12 @@ mod tests {
             "echo hi >> /tmp/out",
             "echo $(rm -rf /tmp/x)",
             "echo \"$(whoami)\"",
+            "echo $OPENAI_API_KEY",
+            "echo \"$HOME\"",
             "echo `whoami`",
+            "rg --pre sh foo .",
+            "rg --pre=/bin/sh foo .",
+            "rg --pre-glob '*.txt' foo .",
             "find . -delete",
             "find . -name '*.tmp' -exec rm {} \\;",
             "find . -ok rm {} \\;",

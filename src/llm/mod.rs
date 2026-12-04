@@ -26,6 +26,14 @@ pub struct ToolCall {
     pub arguments: String,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Usage {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cache_write_tokens: u64,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct ModelTurn {
     pub text: Option<String>,
@@ -33,6 +41,13 @@ pub struct ModelTurn {
     /// The provider's own form of this turn, replayed verbatim so that
     /// provider-specific fields (such as reasoning blocks) survive.
     pub replay: Value,
+    pub usage: Option<Usage>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImageAttachment {
+    pub media_type: &'static str,
+    pub base64: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -43,6 +58,7 @@ pub enum Message {
         call_id: String,
         content: String,
         is_error: bool,
+        image: Option<ImageAttachment>,
     },
 }
 

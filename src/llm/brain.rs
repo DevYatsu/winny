@@ -61,7 +61,9 @@ impl Brain {
                 self.live = Some(Live {
                     client,
                     conversation: Arc::new(Mutex::new(
-                        Conversation::new(transcript).at(local_time()),
+                        Conversation::new(transcript)
+                            .at(local_time())
+                            .with_memory(tools::memory::load_for_prompt()),
                     )),
                     tools: Arc::new(tools::build()),
                 });
@@ -106,9 +108,11 @@ impl Brain {
             return;
         };
         self.spawn(session, async move {
+            let reads_untrusted = step.request.reads_untrusted;
             SessionEvent::ToolFinished(StepResult {
                 result: tools.execute(&step).await,
                 call_id: step.request.call_id,
+                reads_untrusted,
             })
         });
     }

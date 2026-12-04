@@ -19,11 +19,8 @@ impl Tool for OpenSettings {
     }
 
     fn description(&self) -> &'static str {
-        "Open winny's own settings window. It holds the AI provider, endpoint, model, API key, \
-         speech recognition language and hotkey. Call it whenever the user wants to see or \
-         change any of these, or says winny misunderstands their language, or asks for \
-         winny's settings in any words. Not for another app's settings, nor the Mac's \
-         System Settings: open those with open_app."
+        "Open winny's settings window (provider, endpoint, model, API key, speech language, \
+         hotkey). Not for macOS System Settings."
     }
 
     fn parameters_schema(&self) -> Value {

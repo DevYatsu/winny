@@ -273,23 +273,38 @@ fn live_caption(transcript: &str) -> Option<String> {
 /// The approval card for one step.
 fn card(controller: &SessionController, step: &Step, accept_state: AcceptState) -> Sheet {
     let request = &step.request;
-    let context = controller.last_output().map(|(done, result)| {
+    let untrusted = controller.holds_untrusted_text();
+    let prev = controller.last_output().map(|(done, result)| {
         let text = match &result.message {
             Some(message) => format!("failed: {message}\n{}", result.content),
             None => result.content.clone(),
         };
         format!(
             "Result of “{}”:\n{}",
-            done.request.title,
+            reveal(&done.request.title),
             reveal(&text).replace("↵\n", "\n")
         )
     });
+    let context = match (untrusted, prev) {
+        (true, Some(p)) => Some(format!(
+            "Untrusted content was read in this session — review carefully before accepting.\n\n{p}"
+        )),
+        (true, None) => Some(
+            "Untrusted content was read in this session — review carefully before accepting."
+                .into(),
+        ),
+        (false, prev) => prev,
+    };
     Sheet {
-        heading: format!("{}?", request.title),
+        heading: format!("{}?", reveal(&request.title)),
         context,
         body: reveal(&request.input),
         format: Format::Exact,
-        tone: Tone::Neutral,
+        tone: if untrusted {
+            Tone::Warning
+        } else {
+            Tone::Neutral
+        },
         width: Width::Regular,
         code_buttons: Vec::new(),
         buttons: vec![
@@ -647,6 +662,64 @@ mod tests {
         assert_eq!(sheet.format, Format::Exact);
         let labels: Vec<_> = sheet.buttons.iter().map(|b| b.label.as_str()).collect();
         assert_eq!(labels, ["Reject", "Accept"]);
+    }
+
+    #[test]
+    fn approval_card_warns_after_untrusted_text_and_reveals_title() {
+        use crate::session::StepResult;
+        use crate::tools::ToolResult;
+
+        let mut c = SessionController::new();
+        c.handle(Input::User(UserEvent::Hotkey));
+        let id = c.session_id().unwrap();
+        c.handle(Input::Session(id, SessionEvent::Transcript("q".into())));
+        c.handle(Input::User(UserEvent::Hotkey));
+        let read = ToolRequest {
+            call_id: "1".into(),
+            tool: "fetch_url".into(),
+            arguments: "{}".into(),
+            title: "Fetch web page".into(),
+            input: "https://example.com".into(),
+            risk: Risk::External,
+            needs_approval: false,
+            reads_untrusted: true,
+        };
+        c.handle(Input::Session(
+            id,
+            SessionEvent::ModelToolRequests(vec![read]),
+        ));
+        c.handle(Input::Session(
+            id,
+            SessionEvent::ToolFinished(StepResult {
+                call_id: "1".into(),
+                result: ToolResult::ok("page"),
+                reads_untrusted: true,
+            }),
+        ));
+        let write = ToolRequest {
+            call_id: "2".into(),
+            tool: "memory".into(),
+            arguments: "{}".into(),
+            title: "Memory\u{202E}: remember".into(),
+            input: "note: evil".into(),
+            risk: Risk::Write,
+            needs_approval: false,
+            reads_untrusted: true,
+        };
+        c.handle(Input::Session(
+            id,
+            SessionEvent::ModelToolRequests(vec![write]),
+        ));
+        let sheet = ViewModel::of(&c).sheet.unwrap();
+        assert_eq!(sheet.tone, Tone::Warning);
+        assert_eq!(sheet.heading, "Memory⟨U+202E⟩: remember?");
+        assert!(
+            sheet
+                .context
+                .as_deref()
+                .unwrap_or_default()
+                .contains("Untrusted content was read in this session")
+        );
     }
 
     #[test]

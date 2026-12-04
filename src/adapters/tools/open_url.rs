@@ -48,6 +48,7 @@ impl Tool for OpenUrl {
             timeout: Duration::from_secs(10),
             output_cap: 1024,
             always_needs_approval: false,
+            reads_untrusted: false,
         }
     }
 

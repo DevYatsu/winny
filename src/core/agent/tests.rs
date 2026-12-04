@@ -30,6 +30,7 @@ impl Tool for Echo {
             timeout: Duration::from_millis(50),
             output_cap: 5,
             always_needs_approval: false,
+            reads_untrusted: false,
         }
     }
     fn preview(&self, arguments: &Value) -> Preview {

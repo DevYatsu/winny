@@ -44,6 +44,7 @@ pub struct ToolRequest {
     pub input: String,
     pub risk: Risk,
     pub needs_approval: bool,
+    pub reads_untrusted: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -122,6 +123,8 @@ struct Session {
     /// Titles of the steps that ran, for the report after a rejection.
     ran: Vec<String>,
     message: String,
+    /// A step has read text that could carry injected instructions.
+    holds_untrusted_text: bool,
 }
 
 pub struct SessionController {
@@ -181,6 +184,10 @@ impl SessionController {
     /// Result of the most recent step in the current plan.
     pub fn last_result(&self) -> Option<&StepResult> {
         self.session.results.last()
+    }
+
+    pub fn holds_untrusted_text(&self) -> bool {
+        self.session.holds_untrusted_text
     }
 
     pub fn handle(&mut self, input: Input) -> Vec<Effect> {
@@ -349,6 +356,7 @@ impl SessionController {
         if step.request.call_id != result.call_id {
             return;
         }
+        self.session.holds_untrusted_text |= step.request.reads_untrusted;
         self.session.ran.push(step.request.title.clone());
         self.session.results.push(result);
         self.advance(fx);

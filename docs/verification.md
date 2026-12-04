@@ -29,3 +29,7 @@ Unit tests cover the HTTP adapter against a local fake server. No real request h
 ## #8 Tool loop and open_url (end to end)
 
 - [ ] With a real key, saying "open github.com" opens the page in the default browser.
+
+## #9 Clipboard tools (end to end)
+
+- [ ] With a real key, "translate my clipboard to French" leaves French text on the clipboard.

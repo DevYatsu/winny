@@ -80,6 +80,9 @@ pub struct Declaration {
     /// Largest content, in bytes, returned to the model.
     pub output_cap: usize,
     pub always_needs_approval: bool,
+    /// The result carries text an attacker could have written, which could
+    /// hold instructions for the model (prompt injection).
+    pub reads_untrusted: bool,
 }
 
 /// What the user sees about one call.

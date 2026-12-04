@@ -23,6 +23,7 @@ fn request(call_id: &str, needs_approval: bool) -> ToolRequest {
         input: "{}".into(),
         risk: Risk::Read,
         needs_approval,
+        reads_untrusted: false,
     }
 }
 
@@ -376,4 +377,17 @@ fn a_result_for_another_call_is_ignored() {
     let mut c = in_state(State::Executing);
     assert!(session(&mut c, SessionEvent::ToolFinished(result("zzz"))).is_empty());
     assert_eq!(c.state(), State::Executing);
+}
+
+#[test]
+fn reading_untrusted_text_marks_the_session_until_it_ends() {
+    let mut c = in_state(State::Thinking);
+    let mut read = request("a", false);
+    read.reads_untrusted = true;
+    session(&mut c, SessionEvent::ModelToolRequests(vec![read]));
+    assert!(!c.holds_untrusted_text());
+    session(&mut c, SessionEvent::ToolFinished(result("a")));
+    assert!(c.holds_untrusted_text());
+    user(&mut c, UserEvent::Escape);
+    assert!(!c.holds_untrusted_text());
 }

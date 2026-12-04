@@ -4,6 +4,7 @@
 //! callbacks reach it through [`post`], which also prevents re-entrancy.
 
 use std::cell::RefCell;
+use std::time::{Duration, Instant};
 
 use block2::RcBlock;
 use dispatch2::DispatchQueue;
@@ -18,12 +19,14 @@ use super::log::log;
 use super::render::MacRenderer;
 use crate::adapters::tools::clipboard::{SystemClipboard, TextClipboard};
 use crate::core::session::{
-    Effect, Input, SessionController, SessionEvent, SessionId, State, UserEvent,
+    Effect, Input, SessionController, SessionEvent, SessionId, State, StepId, UserEvent,
 };
 use crate::core::view::{Renderer, UiAction, ViewModel};
 
 const DONE_SECONDS: f64 = 1.4;
 const ERROR_SECONDS: f64 = 12.0;
+/// How long a card must be on screen before Accept counts.
+const READING_TIME: Duration = Duration::from_millis(600);
 
 pub(super) struct App {
     controller: SessionController,
@@ -31,6 +34,8 @@ pub(super) struct App {
     hotkeys: Hotkeys,
     pub(super) listener: Listener,
     brain: Brain,
+    /// The step whose approval card is on screen, and since when.
+    card: Option<(StepId, Instant)>,
 }
 
 thread_local! {
@@ -67,6 +72,12 @@ impl App {
                 log!("{}", self.controller.message());
             }
         }
+        let waiting = (after == State::AwaitingApproval)
+            .then(|| self.controller.current_step().map(|step| step.id))
+            .flatten();
+        if waiting != self.card.map(|(id, _)| id) {
+            self.card = waiting.map(|id| (id, Instant::now()));
+        }
         self.renderer.render(&ViewModel::of(&self.controller));
     }
 
@@ -96,6 +107,17 @@ fn on_ui_action(action: UiAction) {
             }
         }
         UiAction::Close => post(Input::User(UserEvent::Close)),
+        UiAction::Reject(step) => post(Input::User(UserEvent::Reject(step))),
+        UiAction::Accept(step) => on_main(move |app| {
+            // The second click of a double click lands on the next card,
+            // before anyone could have read it.
+            let read = app
+                .card
+                .is_some_and(|(id, since)| id == step && since.elapsed() >= READING_TIME);
+            if read {
+                app.handle(Input::User(UserEvent::Accept(step)));
+            }
+        }),
     }
 }
 
@@ -130,6 +152,7 @@ pub fn run() {
             hotkeys: Hotkeys::new(Hotkeys::default_activation()),
             listener: Listener::default(),
             brain,
+            card: None,
         });
     });
     log!("ready");

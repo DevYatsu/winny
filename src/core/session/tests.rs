@@ -309,7 +309,7 @@ fn each_step_of_a_plan_needs_its_own_accept() {
     let fx = session(&mut c, SessionEvent::ToolFinished(result("a")));
     assert!(fx.is_empty());
     assert_eq!(c.state(), State::AwaitingApproval);
-    assert_eq!(c.last_result(), Some(&result("a")));
+    assert_eq!(c.last_output().map(|(_, r)| r), Some(&result("a").result));
 
     // A second click on the first card must not approve the second step.
     assert!(user(&mut c, UserEvent::Accept(first)).is_empty());
@@ -350,7 +350,10 @@ fn rejection_reports_what_ran_and_what_was_skipped() {
     session(&mut c, SessionEvent::ToolFinished(result("a")));
     let id = step_id(&c);
     let fx = user(&mut c, UserEvent::Reject(id));
-    assert_eq!(c.message(), "Rejected.\nRan: a\nSkipped: b, c");
+    assert_eq!(
+        c.message(),
+        "Rejected.\nRan:\n• a: {}\nSkipped:\n• b: {}\n• c: {}"
+    );
     assert!(!fx.iter().any(|e| matches!(e, Effect::ExecuteTool(..))));
     assert!(c.current_step().is_none());
 }
@@ -390,4 +393,86 @@ fn reading_untrusted_text_marks_the_session_until_it_ends() {
     assert!(c.holds_untrusted_text());
     user(&mut c, UserEvent::Escape);
     assert!(!c.holds_untrusted_text());
+}
+
+fn external(call_id: &str) -> ToolRequest {
+    ToolRequest {
+        risk: Risk::External,
+        ..request(call_id, false)
+    }
+}
+
+fn read_untrusted(c: &mut SessionController) {
+    let read = ToolRequest {
+        reads_untrusted: true,
+        ..request("read", false)
+    };
+    session(c, SessionEvent::ModelToolRequests(vec![read]));
+    session(c, SessionEvent::ToolFinished(result("read")));
+}
+
+#[test]
+fn external_calls_are_free_until_untrusted_text_is_read() {
+    let mut c = in_state(State::Thinking);
+    session(&mut c, SessionEvent::ModelToolRequests(vec![external("a")]));
+    assert_eq!(c.state(), State::Executing);
+}
+
+#[test]
+fn after_untrusted_text_external_calls_need_approval() {
+    // In a later turn.
+    let mut c = in_state(State::Thinking);
+    read_untrusted(&mut c);
+    session(&mut c, SessionEvent::ModelToolRequests(vec![external("a")]));
+    assert_eq!(c.state(), State::AwaitingApproval);
+
+    // Within the same plan as the read.
+    let mut c = in_state(State::Thinking);
+    let read = ToolRequest {
+        reads_untrusted: true,
+        ..request("read", false)
+    };
+    session(
+        &mut c,
+        SessionEvent::ModelToolRequests(vec![read, external("a")]),
+    );
+    session(&mut c, SessionEvent::ToolFinished(result("read")));
+    assert_eq!(c.state(), State::AwaitingApproval);
+
+    // Local tools stay free.
+    let mut c = in_state(State::Thinking);
+    read_untrusted(&mut c);
+    session(
+        &mut c,
+        SessionEvent::ModelToolRequests(vec![request("w", false)]),
+    );
+    assert_eq!(c.state(), State::Executing);
+}
+
+#[test]
+fn the_previous_output_survives_into_the_next_turn() {
+    let mut c = in_state(State::Thinking);
+    read_untrusted(&mut c);
+    session(
+        &mut c,
+        SessionEvent::ModelToolRequests(vec![request("b", true)]),
+    );
+    assert_eq!(c.last_output().unwrap().0.request.call_id, "read");
+}
+
+#[test]
+fn a_changed_step_needs_a_new_approval() {
+    let mut c = in_state(State::AwaitingApproval);
+    let old = step_id(&c);
+    user(&mut c, UserEvent::Escape);
+    let mut c2 = c;
+    user(&mut c2, UserEvent::Hotkey);
+    session(&mut c2, SessionEvent::Transcript("x".into()));
+    session(&mut c2, SessionEvent::SilenceAfterSpeech);
+    session(
+        &mut c2,
+        SessionEvent::ModelToolRequests(vec![request("a", true)]),
+    );
+    assert_ne!(step_id(&c2), old);
+    assert!(user(&mut c2, UserEvent::Accept(old)).is_empty());
 }

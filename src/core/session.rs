@@ -6,6 +6,7 @@
 
 use std::collections::VecDeque;
 
+use super::reveal::reveal;
 use super::tool::{Risk, ToolResult};
 
 /// Identifies one session. Adapters echo it back on every event they send,
@@ -120,8 +121,11 @@ struct Session {
     pending: VecDeque<Step>,
     current: Option<Step>,
     results: Vec<StepResult>,
-    /// Titles of the steps that ran, for the report after a rejection.
+    /// Descriptions of the steps that ran, for the report after a rejection.
     ran: Vec<String>,
+    /// The latest finished step, kept across model turns so its output can be
+    /// read before the next approval.
+    last_output: Option<(Step, ToolResult)>,
     message: String,
     /// A step has read text that could carry injected instructions.
     holds_untrusted_text: bool,
@@ -181,9 +185,12 @@ impl SessionController {
         self.session.current.as_ref()
     }
 
-    /// Result of the most recent step in the current plan.
-    pub fn last_result(&self) -> Option<&StepResult> {
-        self.session.results.last()
+    /// The most recently finished step of this session and its result.
+    pub fn last_output(&self) -> Option<(&Step, &ToolResult)> {
+        self.session
+            .last_output
+            .as_ref()
+            .map(|(step, result)| (step, result))
     }
 
     pub fn holds_untrusted_text(&self) -> bool {
@@ -317,7 +324,11 @@ impl SessionController {
     /// Moves to the next queued step, or hands the results back to the model.
     fn advance(&mut self, fx: &mut Vec<Effect>) {
         match self.session.pending.pop_front() {
-            Some(step) => {
+            Some(mut step) => {
+                // The trust rule: after reading text that could carry injected
+                // instructions, nothing leaves the device unapproved.
+                step.request.needs_approval |=
+                    self.session.holds_untrusted_text && step.request.risk == Risk::External;
                 let needs_approval = step.request.needs_approval;
                 self.session.current = Some(step);
                 if needs_approval {
@@ -357,7 +368,8 @@ impl SessionController {
             return;
         }
         self.session.holds_untrusted_text |= step.request.reads_untrusted;
-        self.session.ran.push(step.request.title.clone());
+        self.session.ran.push(describe(step));
+        self.session.last_output = Some((step.clone(), result.result.clone()));
         self.session.results.push(result);
         self.advance(fx);
     }
@@ -369,10 +381,10 @@ impl SessionController {
             .take()
             .into_iter()
             .chain(self.session.pending.drain(..))
-            .map(|step| step.request.title)
+            .map(|step| describe(&step))
             .collect();
         let report = format!(
-            "Rejected.\nRan: {}\nSkipped: {}",
+            "Rejected.\nRan:{}\nSkipped:{}",
             list(&self.session.ran),
             list(&skipped)
         );
@@ -384,11 +396,20 @@ impl SessionController {
     }
 }
 
+/// A step as a report line, with its exact input.
+fn describe(step: &Step) -> String {
+    if step.request.input.is_empty() {
+        step.request.title.clone()
+    } else {
+        format!("{}: {}", step.request.title, reveal(&step.request.input))
+    }
+}
+
 fn list(items: &[String]) -> String {
     if items.is_empty() {
-        "nothing".to_owned()
+        " nothing".to_owned()
     } else {
-        items.join(", ")
+        items.iter().map(|item| format!("\n• {item}")).collect()
     }
 }
 

@@ -6,6 +6,7 @@ pub mod endpoint;
 pub mod level;
 pub mod llm;
 pub mod registry;
+pub mod reveal;
 pub mod schema;
 pub mod session;
 pub mod tool;

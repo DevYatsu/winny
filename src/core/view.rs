@@ -3,7 +3,8 @@
 //! The main loop builds a [`ViewModel`] and hands it to a [`Renderer`]. A
 //! renderer draws only what the view model describes.
 
-use super::session::{SessionController, State};
+use super::reveal::reveal;
+use super::session::{SessionController, State, Step, StepId};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Icon {
@@ -12,6 +13,7 @@ pub enum Icon {
         arcs: u8,
     },
     Waiting,
+    Approval,
     Reply,
     Check,
     Warning,
@@ -31,6 +33,8 @@ pub struct Hud {
 pub enum UiAction {
     Copy(String),
     Close,
+    Accept(StepId),
+    Reject(StepId),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -46,7 +50,12 @@ pub struct Button {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Sheet {
     pub heading: String,
+    /// Output of the previous step, shown above the body.
+    pub context: Option<String>,
     pub body: String,
+    /// The body is input that would run: draw it in a fixed-width font, in
+    /// strict left-to-right order.
+    pub exact: bool,
     pub buttons: Vec<Button>,
 }
 
@@ -67,9 +76,8 @@ impl ViewModel {
                 },
                 "winny is listening",
             ),
-            State::Thinking | State::Executing | State::AwaitingApproval => {
-                (Icon::Waiting, "winny is working")
-            }
+            State::Thinking | State::Executing => (Icon::Waiting, "winny is working"),
+            State::AwaitingApproval => (Icon::Approval, "winny is waiting for your approval"),
             State::Answer => (Icon::Reply, "winny answered"),
             State::Done => (Icon::Check, "winny is done"),
             State::Error => (Icon::Warning, "winny failed"),
@@ -77,6 +85,7 @@ impl ViewModel {
         let sheet = match controller.state() {
             State::Answer => Some(bubble("Answer", controller.message())),
             State::Error => Some(bubble("Something went wrong", controller.message())),
+            State::AwaitingApproval => controller.current_step().map(|step| card(controller, step)),
             _ => None,
         };
         let caption = match controller.state() {
@@ -94,10 +103,46 @@ impl ViewModel {
     }
 }
 
+/// The approval card for one step.
+fn card(controller: &SessionController, step: &Step) -> Sheet {
+    let request = &step.request;
+    let context = controller.last_output().map(|(done, result)| {
+        let text = match &result.message {
+            Some(message) => format!("failed: {message}\n{}", result.content),
+            None => result.content.clone(),
+        };
+        format!(
+            "Result of “{}”:\n{}",
+            done.request.title,
+            reveal(&text).replace("↵\n", "\n")
+        )
+    });
+    Sheet {
+        heading: format!("{}? ({})", request.title, request.risk.label()),
+        context,
+        body: reveal(&request.input),
+        exact: true,
+        buttons: vec![
+            Button {
+                label: "Reject",
+                accessibility_label: "Reject this step and all that follow",
+                action: UiAction::Reject(step.id),
+            },
+            Button {
+                label: "Accept",
+                accessibility_label: "Accept and run this step",
+                action: UiAction::Accept(step.id),
+            },
+        ],
+    }
+}
+
 fn bubble(heading: &str, text: &str) -> Sheet {
     Sheet {
         heading: heading.into(),
+        context: None,
         body: text.into(),
+        exact: false,
         buttons: vec![
             Button {
                 label: "Copy",
@@ -121,7 +166,8 @@ pub trait Renderer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::session::{Input, SessionEvent, UserEvent};
+    use crate::core::session::{Input, SessionEvent, ToolRequest, UserEvent};
+    use crate::core::tool::Risk;
 
     #[test]
     fn the_hud_follows_the_session() {
@@ -156,5 +202,33 @@ mod tests {
             let labels: Vec<_> = sheet.buttons.iter().map(|b| b.label).collect();
             assert_eq!(labels, ["Copy", "Close"]);
         }
+    }
+
+    #[test]
+    fn the_approval_card_shows_the_exact_input_with_hidden_characters() {
+        let mut c = SessionController::new();
+        c.handle(Input::User(UserEvent::Hotkey));
+        let id = c.session_id().unwrap();
+        c.handle(Input::Session(id, SessionEvent::Transcript("q".into())));
+        c.handle(Input::User(UserEvent::Hotkey));
+        let request = ToolRequest {
+            call_id: "1".into(),
+            tool: "run_command".into(),
+            arguments: "{}".into(),
+            title: "Run command".into(),
+            input: "ls\u{200B}\nrm x".into(),
+            risk: Risk::External,
+            needs_approval: true,
+            reads_untrusted: true,
+        };
+        c.handle(Input::Session(
+            id,
+            SessionEvent::ModelToolRequests(vec![request]),
+        ));
+        let sheet = ViewModel::of(&c).sheet.unwrap();
+        assert_eq!(sheet.body, "ls⟨U+200B⟩↵\nrm x");
+        assert!(sheet.exact);
+        let labels: Vec<_> = sheet.buttons.iter().map(|b| b.label).collect();
+        assert_eq!(labels, ["Reject", "Accept"]);
     }
 }

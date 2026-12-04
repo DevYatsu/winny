@@ -52,7 +52,7 @@ Limitation: only text is restored. An image or file on the clipboard is lost whe
 
 ## #18 Answer bubble
 
-The layout, including long text starting at the top, was checked with an off-screen render in light appearance.
+The layout was checked with an off-screen render in light appearance. Long text opening at its start was fixed and rechecked with the #19 card.
 
 - [ ] A spoken question shows the answer in the bubble.
 - [ ] Showing the bubble and clicking Copy or Close keeps focus in your app.
@@ -61,3 +61,17 @@ The layout, including long text starting at the top, was checked with an off-scr
 - [ ] It stays readable in light and dark mode over any background.
 - [ ] Reduce Transparency gives a solid background.
 - [ ] VoiceOver reads the buttons.
+
+## #19 Shell commands and approval card
+
+Unit tests cover the approval and trust rules, hidden characters, output caps and stopping a command with its children.
+
+- [ ] A multi-step request shows each exact command. Nothing runs before Accept.
+- [ ] Return in another app approves nothing.
+- [ ] Clicking Accept or Reject keeps focus in your app.
+- [ ] Each step's output appears before the next card.
+- [ ] A long command shows its start and a visible scroll bar.
+- [ ] Reject shows what ran and what was skipped.
+- [ ] Esc stops a running command, such as `sleep 30`.
+
+Accept is ignored for 600 ms after a card appears, so a double click cannot approve the next step.

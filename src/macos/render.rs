@@ -138,6 +138,7 @@ fn symbol_for(icon: Icon, reduce_motion: bool) -> (&'static str, f64) {
             f64::from(arcs) / f64::from(level::ARCS),
         ),
         Icon::Waiting => ("ellipsis", 1.0),
+        Icon::Approval => ("hand.raised.fill", 1.0),
         Icon::Reply => ("text.bubble", 1.0),
         Icon::Check => ("checkmark", 1.0),
         Icon::Warning => ("exclamationmark.triangle.fill", 1.0),

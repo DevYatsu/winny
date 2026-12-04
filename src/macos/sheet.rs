@@ -2,7 +2,9 @@
 
 use objc2::rc::Retained;
 use objc2::{MainThreadMarker, MainThreadOnly};
-use objc2_app_kit::{NSAccessibility, NSColor, NSFont, NSScrollView, NSTextField, NSView};
+use objc2_app_kit::{
+    NSAccessibility, NSColor, NSFont, NSScrollView, NSScrollerStyle, NSTextField, NSView,
+};
 use objc2_foundation::{NSPoint, NSSize, NSString};
 
 use super::button::{ActionButton, button};
@@ -15,6 +17,8 @@ const PADDING: f64 = 16.0;
 const SPACING: f64 = 10.0;
 /// Longer text scrolls.
 const MAX_BODY: f64 = 320.0;
+const MAX_CONTEXT: f64 = 140.0;
+const SCROLLER: f64 = 16.0;
 const BUTTON_WIDTH: f64 = 90.0;
 const BUTTON_HEIGHT: f64 = 32.0;
 const RADIUS: f64 = 18.0;
@@ -26,28 +30,53 @@ pub fn view(
 ) -> (Retained<NSView>, Vec<ActionButton>) {
     let width = WIDTH - 2.0 * PADDING;
 
-    let heading = label(mtm, &sheet.heading, true, width);
-    let body = label(mtm, &sheet.body, false, width);
-    let body_height = body.frame().size.height;
-    let visible = body_height.min(MAX_BODY);
+    let heading = label(mtm, &sheet.heading, Style::Bold, width);
+    let context = sheet
+        .context
+        .as_deref()
+        .map(|text| scrolling(mtm, label(mtm, text, Style::Plain, width), MAX_CONTEXT));
+    let body = if sheet.exact {
+        // A left-to-right override on each line stops bidirectional text from
+        // reordering what is shown.
+        let ordered: Vec<String> = sheet
+            .body
+            .split('\n')
+            .map(|line| format!("\u{202D}{line}"))
+            .collect();
+        label(mtm, &ordered.join("\n"), Style::Fixed, width)
+    } else {
+        label(mtm, &sheet.body, Style::Plain, width)
+    };
+    let body = scrolling(mtm, body, MAX_BODY);
+
     let heading_height = heading.frame().size.height;
-    let height = PADDING + heading_height + SPACING + visible + SPACING + BUTTON_HEIGHT + PADDING;
+    let body_height = body.frame().size.height;
+    let context_height = context
+        .as_ref()
+        .map_or(0.0, |c| c.frame().size.height + SPACING);
+    let height = PADDING
+        + heading_height
+        + SPACING
+        + context_height
+        + body_height
+        + SPACING
+        + BUTTON_HEIGHT
+        + PADDING;
 
     let content = NSView::initWithFrame(NSView::alloc(mtm), rect(0.0, 0.0, WIDTH, height));
 
-    heading.setFrameOrigin(NSPoint::new(PADDING, height - PADDING - heading_height));
+    // AppKit's origin is at the bottom: lay out from the buttons upwards.
+    let mut y = PADDING + BUTTON_HEIGHT + SPACING;
+    body.setFrameOrigin(NSPoint::new(PADDING, y));
+    content.addSubview(&body);
+    y += body_height + SPACING;
+    if let Some(context) = &context {
+        context.setFrameOrigin(NSPoint::new(PADDING, y));
+        content.addSubview(context);
+        y += context_height;
+    }
+    heading.setFrameOrigin(NSPoint::new(PADDING, y));
     content.addSubview(&heading);
-
-    let scroll = NSScrollView::initWithFrame(
-        NSScrollView::alloc(mtm),
-        rect(PADDING, PADDING + BUTTON_HEIGHT + SPACING, width, visible),
-    );
-    scroll.setDrawsBackground(false);
-    scroll.setHasVerticalScroller(body_height > visible);
-    scroll.setDocumentView(Some(&body));
-    content.addSubview(&scroll);
-    // AppKit's origin is at the bottom, so start at the top of long text.
-    body.scrollPoint(NSPoint::new(0.0, body_height));
 
     let mut buttons = Vec::new();
     let mut x = WIDTH - PADDING;
@@ -70,14 +99,50 @@ pub fn view(
     (glass::background(mtm, &content, RADIUS), buttons)
 }
 
+/// A scroll area showing the start of `text`, at most `max` points tall.
+fn scrolling(
+    mtm: MainThreadMarker,
+    text: Retained<NSTextField>,
+    max: f64,
+) -> Retained<NSScrollView> {
+    let size = text.frame().size;
+    let visible = size.height.min(max);
+    let scroll = NSScrollView::initWithFrame(
+        NSScrollView::alloc(mtm),
+        rect(0.0, 0.0, size.width, visible),
+    );
+    scroll.setDrawsBackground(false);
+    if size.height > visible {
+        scroll.setHasVerticalScroller(true);
+        // A scroller that hides could let the end of a command go unnoticed.
+        scroll.setScrollerStyle(NSScrollerStyle::Legacy);
+        scroll.setAutohidesScrollers(false);
+        let narrow = size.width - SCROLLER;
+        let fitted = text.sizeThatFits(NSSize::new(narrow, f64::MAX));
+        text.setFrameSize(NSSize::new(narrow, fitted.height));
+    }
+    // A text field is a flipped view, so the scroll view opens at its start.
+    scroll.setDocumentView(Some(&text));
+    scroll
+}
+
+#[derive(Clone, Copy)]
+enum Style {
+    Plain,
+    Bold,
+    Fixed,
+}
+
 /// Wrapping text sized to its content.
-fn label(mtm: MainThreadMarker, text: &str, bold: bool, width: f64) -> Retained<NSTextField> {
+fn label(mtm: MainThreadMarker, text: &str, style: Style, width: f64) -> Retained<NSTextField> {
     let field = NSTextField::wrappingLabelWithString(&NSString::from_str(text), mtm);
     let size = NSFont::systemFontSize();
-    let font = if bold {
-        NSFont::boldSystemFontOfSize(size)
-    } else {
-        NSFont::systemFontOfSize(size)
+    // SAFETY: reading an immutable AppKit constant.
+    let regular = unsafe { objc2_app_kit::NSFontWeightRegular };
+    let font = match style {
+        Style::Plain => NSFont::systemFontOfSize(size),
+        Style::Bold => NSFont::boldSystemFontOfSize(size),
+        Style::Fixed => NSFont::monospacedSystemFontOfSize_weight(size, regular),
     };
     field.setFont(Some(&font));
     field.setTextColor(Some(&NSColor::labelColor()));

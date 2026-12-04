@@ -11,4 +11,5 @@ pub mod log;
 pub mod panel;
 pub mod render;
 pub mod sheet;
+mod shell;
 mod spotify;

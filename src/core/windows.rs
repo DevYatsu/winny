@@ -22,6 +22,42 @@ const POLICY: &str = "default-src 'none'; script-src 'unsafe-inline'; \
     style-src 'unsafe-inline'; img-src data:; font-src data:; media-src data:; \
     form-action 'none'; base-uri 'none'";
 
+/// Window frame style chosen by the model.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WindowChrome {
+    /// Full-size content behind transparent traffic lights (default).
+    #[default]
+    Integrated,
+    /// No title bar or traffic lights: a compact, draggable widget card.
+    Borderless,
+    /// Classic macOS title bar above the page.
+    Standard,
+}
+
+impl WindowChrome {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "integrated" => Some(Self::Integrated),
+            "borderless" => Some(Self::Borderless),
+            "standard" => Some(Self::Standard),
+            _ => None,
+        }
+    }
+
+    /// Top inset in pixels to clear the traffic-light buttons.
+    pub fn top_inset(self) -> u32 {
+        match self {
+            Self::Integrated => 28,
+            Self::Borderless | Self::Standard => 0,
+        }
+    }
+}
+
+fn default_true() -> bool {
+    true
+}
+
 /// What winny remembers about a window besides its page.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WindowInfo {
@@ -30,6 +66,12 @@ pub struct WindowInfo {
     pub height: u32,
     /// Shown at the last launch: it opens again at the next.
     pub open: bool,
+    #[serde(default)]
+    pub chrome: WindowChrome,
+    #[serde(default)]
+    pub floating: bool,
+    #[serde(default = "default_true")]
+    pub resizable: bool,
 }
 
 /// Checks a window name. It becomes a folder name, so only lowercase
@@ -82,12 +124,27 @@ pub fn apply_edit(page: &str, find: &str, replace: &str) -> Result<String, Strin
     }
 }
 
-/// The document a window loads: the policy first, then the page as written.
-pub fn document(page: &str) -> String {
+/// The document a window loads: the policy first, then the top-inset variable,
+/// then the page as written. Borderless windows also get an unobtrusive
+/// hover-only close pill in the top-right corner.
+pub fn document(page: &str, chrome: WindowChrome) -> String {
     let body = strip_doctype(page);
+    let inset = chrome.top_inset();
+    let close_pill = if chrome == WindowChrome::Borderless {
+        "<style>#__winny_close{position:fixed;top:6px;right:6px;z-index:2147483647;\
+         width:20px;height:20px;border:none;border-radius:50%;padding:0;\
+         background:rgba(128,128,128,.28);color:rgba(255,255,255,.9);font:13px/20px system-ui;\
+         cursor:pointer;opacity:0;transition:opacity .15s;-webkit-app-region:no-drag;}\
+         #__winny_close:hover,#__winny_close:focus-visible{opacity:1;}</style>\
+         <button id=\"__winny_close\" type=\"button\" aria-label=\"Close\" title=\"Close (⌘W)\" \
+         onclick=\"window.winny.close()\">×</button>"
+    } else {
+        ""
+    };
     format!(
         "<!DOCTYPE html><meta http-equiv=\"Content-Security-Policy\" content=\"{POLICY}\">\
-         <meta name=\"color-scheme\" content=\"light dark\">{body}"
+         <meta name=\"color-scheme\" content=\"light dark\">\
+         <style>:root{{--winny-top-inset:{inset}px;}}</style>{close_pill}{body}"
     )
 }
 
@@ -112,8 +169,9 @@ pub fn bridge(data: Option<&str>) -> String {
         .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
         .unwrap_or(serde_json::Value::Null);
     format!(
-        "window.winny = Object.freeze({{ data: {data}, save(value) {{ \
-         window.webkit.messageHandlers.winny.postMessage(JSON.stringify(value)); }} }});"
+        "window.winny = Object.freeze({{ data: {data}, \
+         save(value) {{ window.webkit.messageHandlers.winny.postMessage(JSON.stringify(value)); }}, \
+         close() {{ window.webkit.messageHandlers.winnyClose.postMessage(null); }} }});"
     )
 }
 
@@ -163,11 +221,26 @@ mod tests {
 
     #[test]
     fn the_policy_comes_before_anything_the_model_wrote() {
-        let doc = document("<!doctype html>\n<html><body>hi</body></html>");
+        let doc = document(
+            "<!doctype html>\n<html><body>hi</body></html>",
+            WindowChrome::Integrated,
+        );
         assert!(doc.starts_with("<!DOCTYPE html><meta http-equiv=\"Content-Security-Policy\""));
+        assert!(doc.contains("--winny-top-inset:28px;"));
         assert!(doc.ends_with("\n<html><body>hi</body></html>"));
         assert_eq!(doc.matches("<!").count(), 1);
-        assert!(document("<p>hi</p>").ends_with("<p>hi</p>"));
+        let borderless = document("<p>hi</p>", WindowChrome::Borderless);
+        assert!(borderless.contains("--winny-top-inset:0px;"));
+        assert!(borderless.ends_with("<p>hi</p>"));
+    }
+
+    #[test]
+    fn old_window_json_deserializes_with_defaults() {
+        let legacy = r#"{"title":"Timer","width":320,"height":240,"open":true}"#;
+        let info: WindowInfo = serde_json::from_str(legacy).unwrap();
+        assert_eq!(info.chrome, WindowChrome::Integrated);
+        assert!(!info.floating);
+        assert!(info.resizable);
     }
 
     #[test]

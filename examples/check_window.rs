@@ -11,7 +11,7 @@ fn main() {
     use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
     use objc2_foundation::NSTimer;
     use winny::adapters::window_store::WindowStore;
-    use winny::core::windows::WindowInfo;
+    use winny::core::windows::{WindowChrome, WindowInfo};
     use winny::macos::custom_window;
 
     const PAGE: &str = r#"<!doctype html><title>check</title><p id=p>hi</p><script>
@@ -37,6 +37,9 @@ fn main() {
                 width: 300,
                 height: 200,
                 open: true,
+                chrome: WindowChrome::Integrated,
+                floating: false,
+                resizable: true,
             },
         )
         .unwrap();

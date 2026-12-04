@@ -91,6 +91,14 @@ impl WindowStore {
         write(&self.folder(id)?.join(DATA), data)
     }
 
+    /// Removes only the window's saved JSON data, keeping the app itself.
+    pub fn clear_data(&self, id: &str) -> Result<(), String> {
+        match fs::remove_file(self.folder(id)?.join(DATA)) {
+            Err(e) if e.kind() != ErrorKind::NotFound => Err(e.to_string()),
+            _ => Ok(()),
+        }
+    }
+
     /// Records whether the window is on screen, to reopen it at launch.
     pub fn set_open(&self, id: &str, open: bool) -> Result<(), String> {
         let mut info = self.info(id)?;
@@ -151,6 +159,9 @@ mod tests {
             width: 320,
             height: 240,
             open,
+            chrome: windows::WindowChrome::Integrated,
+            floating: false,
+            resizable: true,
         }
     }
 

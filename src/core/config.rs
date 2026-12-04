@@ -166,8 +166,25 @@ impl Config {
     }
 }
 
+impl Provider {
+    pub const ALL: [Provider; 3] = [Provider::Responses, Provider::OpenAi, Provider::Anthropic];
+
+    /// The value written in the config file.
+    pub fn name(self) -> &'static str {
+        match self {
+            Provider::Responses => "responses",
+            Provider::OpenAi => "openai",
+            Provider::Anthropic => "anthropic",
+        }
+    }
+
+    pub fn named(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|p| p.name() == name)
+    }
+}
+
 /// The endpoint and model used when the file names neither.
-fn defaults(provider: Provider) -> (&'static str, &'static str) {
+pub fn defaults(provider: Provider) -> (&'static str, &'static str) {
     match provider {
         Provider::Responses => (DEFAULT_ENDPOINT, DEFAULT_MODEL),
         Provider::OpenAi => (OPENAI_ENDPOINT, OPENAI_MODEL),
@@ -176,12 +193,7 @@ fn defaults(provider: Provider) -> (&'static str, &'static str) {
 }
 
 fn provider(value: &str) -> Result<Provider, String> {
-    match value {
-        "responses" => Ok(Provider::Responses),
-        "openai" => Ok(Provider::OpenAi),
-        "anthropic" => Ok(Provider::Anthropic),
-        _ => Err("`provider` must be responses, openai or anthropic".into()),
-    }
+    Provider::named(value).ok_or_else(|| "`provider` must be responses, openai or anthropic".into())
 }
 
 fn non_empty(key: &str, value: String) -> Result<String, String> {

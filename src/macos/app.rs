@@ -19,6 +19,7 @@ use super::keychain::Keychain;
 use super::listener::Listener;
 use super::log::log;
 use super::render::MacRenderer;
+use super::settings_window;
 use super::sound;
 use crate::adapters::config_file::{self, Settings};
 use crate::adapters::tools::clipboard::{SystemClipboard, TextClipboard};
@@ -114,6 +115,7 @@ impl App {
             },
             Effect::StopListening => self.listener.stop(),
             Effect::PlayChime(chime) => sound::play(chime),
+            Effect::OpenSettings => settings_window::open(),
             Effect::AskModel(session, transcript) => {
                 self.asked = Some(Instant::now());
                 self.brain.ask(session, transcript);

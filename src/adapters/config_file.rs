@@ -10,6 +10,7 @@ use global_hotkey::hotkey::{Code, HotKey};
 
 use crate::core::config::{ApiKey, Config, SAMPLE};
 use crate::core::secrets::SecretStore;
+use crate::core::settings::{self, Form};
 
 #[derive(Debug)]
 pub struct Settings {
@@ -68,6 +69,33 @@ pub fn load_from(path: &Path, secrets: &dyn SecretStore) -> Result<Settings, Str
     })
 }
 
+/// Writes the settings window's values, and a new key if one was typed.
+pub fn save(form: &Form, key: Option<&ApiKey>, secrets: &dyn SecretStore) -> Result<(), String> {
+    let path = path().ok_or("HOME is not set, so the config file cannot be found.")?;
+    save_to(&path, form, key, secrets)
+}
+
+/// Nothing changes unless the result is a valid config.
+pub fn save_to(
+    path: &Path,
+    form: &Form,
+    key: Option<&ApiKey>,
+    secrets: &dyn SecretStore,
+) -> Result<(), String> {
+    // Loading first moves a key still in the file to the secret store.
+    load_from(path, secrets)?;
+    let cannot = |e: std::io::Error| format!("Cannot update {}: {e}.", path.display());
+    let text = settings::edit(&fs::read_to_string(path).map_err(cannot)?, form);
+    let config = Config::parse(&text).map_err(|e| format!("{e}."))?;
+    hotkey(&config.hotkey).map_err(|e| format!("{e}."))?;
+    if let Some(key) = key {
+        secrets
+            .write(&config.key_account(), key)
+            .map_err(|e| format!("Cannot store the key in the Keychain: {e}."))?;
+    }
+    fs::write(path, text).map_err(cannot)
+}
+
 /// Stores the key, checks that it reads back, and only then removes it from
 /// the file.
 fn migrate(
@@ -84,11 +112,7 @@ fn migrate(
     let cleaned: String = text
         .split_inclusive('\n')
         .map(|line| {
-            let assigns_key = line
-                .trim_start()
-                .strip_prefix("api_key")
-                .is_some_and(|rest| rest.trim_start().starts_with('='));
-            if assigns_key {
+            if settings::assigns(line, "api_key") {
                 "# The API key is in the macOS Keychain.\n"
             } else {
                 line
@@ -213,6 +237,29 @@ mod tests {
         assert!(settings.warnings[0].contains("still in"));
         assert!(!settings.warnings[0].contains("sk-secret"));
         assert_eq!(fs::read_to_string(&path).unwrap(), "api_key='sk-secret'");
+    }
+
+    #[test]
+    fn saving_writes_valid_settings_and_stores_the_key_apart() {
+        let path = scratch("save");
+        let store = Memory::default();
+        let mut form = Form::of(&Config::default());
+        form.language = "fr-FR".into();
+        let key = ApiKey::new("sk-secret".into());
+        save_to(&path, &form, Some(&key), &store).unwrap();
+        let saved = fs::read_to_string(&path).unwrap();
+        assert!(!saved.contains("sk-secret"));
+        let settings = load_from(&path, &store).unwrap();
+        assert_eq!(settings.config.language.as_deref(), Some("fr-FR"));
+        assert_eq!(settings.config.api_key, key);
+
+        form.hotkey = "a".into();
+        assert!(
+            save_to(&path, &form, None, &store)
+                .unwrap_err()
+                .contains("`hotkey`")
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), saved);
     }
 
     #[test]

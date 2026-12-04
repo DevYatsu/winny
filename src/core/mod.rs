@@ -13,5 +13,6 @@ pub mod reveal;
 pub mod schema;
 pub mod secrets;
 pub mod session;
+pub mod settings;
 pub mod tool;
 pub mod view;

@@ -11,6 +11,7 @@ use tokio::task::AbortHandle;
 use super::app;
 use super::desktop::MacDesktop;
 use super::keychain::Keychain;
+use super::settings_window::OpenSettings;
 use super::shell::RunCommand;
 use super::spotify::SpotifyControl;
 use crate::adapters::config_file;
@@ -63,7 +64,8 @@ impl Brain {
                     tools: Arc::new(
                         tools::standard(Arc::new(MacDesktop))
                             .with(SpotifyControl)
-                            .with(RunCommand),
+                            .with(RunCommand)
+                            .with(OpenSettings),
                     ),
                 });
                 self.advance(session, Vec::new());

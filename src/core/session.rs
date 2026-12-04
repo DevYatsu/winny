@@ -8,6 +8,7 @@ use std::collections::VecDeque;
 
 use super::chime::Chime;
 use super::reveal::reveal;
+use super::settings::is_settings_request;
 use super::tool::{Risk, ToolResult};
 
 /// Identifies one session. Adapters echo it back on every event they send,
@@ -113,6 +114,7 @@ pub enum Effect {
     Cancel(SessionId),
     StartDisplayTimer(SessionId, State),
     PlayChime(Chime),
+    OpenSettings,
 }
 
 #[derive(Default)]
@@ -295,6 +297,10 @@ impl SessionController {
         fx.push(Effect::StopListening);
         let text = self.session.transcript.trim().to_owned();
         if text.is_empty() {
+            self.end(fx);
+        } else if is_settings_request(&text) {
+            // Handled here so that it works before any model is set up.
+            fx.push(Effect::OpenSettings);
             self.end(fx);
         } else {
             self.state = State::Thinking;

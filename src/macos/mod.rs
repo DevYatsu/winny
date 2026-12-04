@@ -13,6 +13,7 @@ pub mod log;
 pub mod panel;
 pub mod render;
 mod rich;
+pub mod settings_window;
 pub mod sheet;
 mod shell;
 mod sound;

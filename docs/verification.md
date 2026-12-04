@@ -110,6 +110,15 @@ The HUD is a circle with its own shape per state: a five-bar waveform (listening
 - [ ] The round Liquid Glass background looks right over your desktop.
 - [ ] The HUD appears in the middle of the screen, with cards and answers under it. It moves up only for a sheet too tall to fit below.
 
+## Settings window
+
+Unit tests cover the spoken request, the file edit and saving. Nobody has seen the window in the running app.
+
+- [ ] Saying "settings", and the word in your language, opens the window in front, with the keyboard in it.
+- [ ] Cmd+V pastes into the API key field.
+- [ ] Save, Cancel, Esc and an invalid value behave as expected.
+- [ ] "Open Spotify settings" does not open winny's window.
+
 ## Markdown in answers
 
 Unit tests cover parsing and highlighting. One dark-mode bubble was checked off screen.

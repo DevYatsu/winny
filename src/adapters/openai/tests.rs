@@ -60,7 +60,7 @@ fn a_bad_key_is_explained_without_revealing_it() {
     );
     let error = ask(url).unwrap_err().0;
     assert!(
-        error.contains("401") && error.contains("set-key"),
+        error.contains("401") && error.contains("settings"),
         "{error}"
     );
     assert!(!error.contains("sk-secret"), "{error}");

@@ -74,6 +74,10 @@ hotkey = "option+a"
 - The speech language must support on-device recognition on your Mac. The chosen model must also handle that language.
 - With a remote endpoint, the text of your request leaves your Mac. Clipboard text, selected text and command output leave it too when a request involves them.
 
+### Settings window
+
+Press the hotkey and say "settings" ("paramètres", "Einstellungen", "ajustes", and so on). winny opens a window for the provider, endpoint, model, API key, speech language and hotkey. Saving keeps the comments in your config file.
+
 ### API key
 
 The key lives in the macOS Keychain, filed under the endpoint's host. Store it once:

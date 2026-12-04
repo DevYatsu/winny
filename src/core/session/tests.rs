@@ -504,3 +504,13 @@ fn only_a_session_without_a_text_answer_chimes() {
     assert!(!chimes(SessionEvent::ModelAnswer("a".into())));
     assert!(!chimes(SessionEvent::Failed("no".into())));
 }
+
+#[test]
+fn asking_for_settings_opens_them_without_the_model() {
+    let mut c = in_state(State::Listening);
+    session(&mut c, SessionEvent::Transcript("Paramètres.".into()));
+    let effects = session(&mut c, SessionEvent::SilenceAfterSpeech);
+    assert!(effects.contains(&Effect::OpenSettings));
+    assert!(!effects.iter().any(|e| matches!(e, Effect::AskModel(..))));
+    assert_eq!(c.state(), State::Idle);
+}

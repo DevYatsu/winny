@@ -1,6 +1,7 @@
 //! One test per cell of the event table in the Technical Notes.
 
 use super::*;
+use crate::core::chime::Chime;
 use crate::core::tool::{Risk, ToolResult};
 
 const ALL: [State; 8] = [
@@ -491,4 +492,15 @@ fn cancelling_a_plan_starts_no_further_tool_call() {
         assert!(c.handle(Input::Session(id, late)).is_empty());
         assert_eq!(c.state(), State::Idle);
     }
+}
+
+#[test]
+fn only_a_session_without_a_text_answer_chimes() {
+    let chimes = |event| {
+        let mut c = in_state(State::Thinking);
+        session(&mut c, event).contains(&Effect::PlayChime(Chime::Done))
+    };
+    assert!(chimes(SessionEvent::ModelDone));
+    assert!(!chimes(SessionEvent::ModelAnswer("a".into())));
+    assert!(!chimes(SessionEvent::Failed("no".into())));
 }

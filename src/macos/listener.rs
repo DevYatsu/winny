@@ -2,7 +2,7 @@
 //! `SFSpeechRecognizer`.
 
 use std::ptr::NonNull;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use block2::RcBlock;
 use objc2::AnyThread;
@@ -17,6 +17,8 @@ use objc2_speech::{
 
 use super::app;
 use super::log::log;
+use super::sound;
+use crate::core::chime::{self, Chime};
 use crate::core::endpoint::{Endpointer, Verdict};
 use crate::core::level;
 use crate::core::session::{Input, SessionEvent, SessionId};
@@ -24,6 +26,8 @@ use crate::core::session::{Input, SessionEvent, SessionId};
 const BUFFER_FRAMES: u32 = 2048;
 /// How often endpointing is evaluated. The timer runs only while listening.
 const TICK_SECONDS: f64 = 0.1;
+/// Output latency and room echo after the wake chime.
+const CHIME_TAIL: Duration = Duration::from_millis(120);
 
 const MIC_DENIED: &str = "Microphone access is off. Allow winny in System Settings, \
      Privacy & Security, Microphone.";
@@ -192,10 +196,17 @@ impl Capture {
             request.setRequiresOnDeviceRecognition(true);
             request.setShouldReportPartialResults(true);
 
+            // Audio captured while the wake chime sounds is dropped, so that
+            // it never reaches the transcript.
+            let open_at = Instant::now() + chime::duration(Chime::Wake) + CHIME_TAIL;
+
             // Runs on the audio thread. Appending there is the documented use.
             let sink = request.clone();
             let tap = RcBlock::new(
                 move |buffer: NonNull<AVAudioPCMBuffer>, _: NonNull<AVAudioTime>| {
+                    if Instant::now() < open_at {
+                        return;
+                    }
                     let buffer = buffer.as_ref();
                     sink.appendAudioPCMBuffer(buffer);
                     let arcs = level::arcs(level::rms(first_channel(buffer)));
@@ -231,6 +242,9 @@ impl Capture {
                     error.localizedDescription()
                 ));
             }
+
+            // The chime marks the moment the microphone is really open.
+            sound::play(Chime::Wake);
 
             let tick = RcBlock::new(move |_| {
                 app::on_main(move |app| app.listener.tick(session));

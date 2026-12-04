@@ -6,6 +6,7 @@
 
 use std::collections::VecDeque;
 
+use super::chime::Chime;
 use super::reveal::reveal;
 use super::tool::{Risk, ToolResult};
 
@@ -111,6 +112,7 @@ pub enum Effect {
     /// Abort the in-flight model request and any running tool.
     Cancel(SessionId),
     StartDisplayTimer(SessionId, State),
+    PlayChime(Chime),
 }
 
 #[derive(Default)]
@@ -303,6 +305,10 @@ impl SessionController {
     fn show(&mut self, state: State, message: String, fx: &mut Vec<Effect>) {
         self.state = state;
         self.session.message = message;
+        // Only success without anything to read is announced by sound.
+        if state == State::Done {
+            fx.push(Effect::PlayChime(Chime::Done));
+        }
         fx.push(Effect::StartDisplayTimer(SessionId(self.session.id), state));
     }
 

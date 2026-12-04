@@ -93,3 +93,11 @@ Unit tests cover cancellation of the session, the HTTP request, queued tool call
 Unit tests cover the mapping. No real request has been made.
 
 - [ ] With `provider = "anthropic"` and a real key, a question and a tool request work.
+
+## #13 Checkmark and chimes (running app)
+
+Unit tests cover the synthesized files and when the completion chime plays. `NSSound` accepts both files. Nobody has listened to them.
+
+- [ ] Wake and completion sound distinct and soft.
+- [ ] The wake chime does not appear in the transcript, and your first word is not cut off.
+- [ ] The checkmark and the error triangle look clearly different.

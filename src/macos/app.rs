@@ -18,6 +18,7 @@ use super::hotkeys::Hotkeys;
 use super::listener::Listener;
 use super::log::log;
 use super::render::MacRenderer;
+use super::sound;
 use crate::adapters::config_file::{self, Settings};
 use crate::adapters::tools::clipboard::{SystemClipboard, TextClipboard};
 use crate::core::session::{
@@ -97,6 +98,7 @@ impl App {
                 Err(message) => post(Input::Session(session, SessionEvent::Failed(message))),
             },
             Effect::StopListening => self.listener.stop(),
+            Effect::PlayChime(chime) => sound::play(chime),
             Effect::AskModel(session, transcript) => self.brain.ask(session, transcript),
             Effect::Cancel(_) => self.brain.cancel(),
             Effect::ExecuteTool(session, step) => {

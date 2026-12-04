@@ -6,6 +6,7 @@ use super::llm::{LlmClient, Message, Request, ToolSpec};
 use super::presentation::{self, Choice, PRESENT};
 use super::registry::Registry;
 use super::session::{Reply, SessionEvent, StepResult};
+use super::settings::OPEN_SETTINGS;
 use super::tool::Status;
 
 /// Upper bound on model requests in one session.
@@ -120,6 +121,9 @@ impl Conversation {
             .iter()
             .cloned()
             .partition(|call| call.name == END_CONVERSATION || call.name == PRESENT);
+        // The settings window takes the keyboard, so the microphone must not
+        // reopen and claim Esc behind it.
+        self.ended |= others.iter().any(|call| call.name == OPEN_SETTINGS);
         self.messages.push(Message::Assistant(turn));
         // Every call needs a result before the next request.
         for call in &own {

@@ -243,3 +243,13 @@ fn chosen_buttons_arrive_with_the_reply_even_when_chosen_first() {
     assert_eq!(controller.message(), "It is 42.");
     assert_eq!(controller.look().buttons.as_ref().map(Vec::len), Some(1));
 }
+
+#[test]
+fn opening_the_settings_ends_the_conversation() {
+    let (tools, _) = setup();
+    let model = model(vec![
+        calls(crate::core::settings::OPEN_SETTINGS, "{}"),
+        says(""),
+    ]);
+    assert_eq!(run(&model, &tools).state(), State::Done);
+}

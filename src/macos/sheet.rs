@@ -5,7 +5,8 @@ use std::cell::RefCell;
 use objc2::rc::Retained;
 use objc2::{MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSAccessibility, NSColor, NSFont, NSScrollView, NSScrollerStyle, NSTextField, NSView,
+    NSAccessibility, NSColor, NSControlSize, NSFont, NSScrollView, NSScrollerStyle, NSTextField,
+    NSView,
 };
 use objc2_foundation::{NSPoint, NSSize, NSString};
 
@@ -21,16 +22,18 @@ const REGULAR: f64 = 340.0;
 const WIDE: f64 = 480.0;
 const PADDING: f64 = 12.0;
 const SPACING: f64 = 8.0;
+/// Between two buttons of a row.
+const BUTTON_GAP: f64 = 5.0;
 /// Between two rows of buttons.
-const ROW_GAP: f64 = 6.0;
+const ROW_GAP: f64 = 4.0;
 /// Longer text scrolls.
 const MAX_BODY: f64 = 260.0;
 const MAX_CONTEXT: f64 = 80.0;
 const SCROLLER: f64 = 16.0;
 /// The narrowest and widest a button gets.
-const BUTTON_WIDTH: f64 = 76.0;
-const MAX_BUTTON: f64 = 220.0;
-const BUTTON_HEIGHT: f64 = 24.0;
+const BUTTON_WIDTH: f64 = 52.0;
+const MAX_BUTTON: f64 = 190.0;
+const BUTTON_HEIGHT: f64 = 20.0;
 const RADIUS: f64 = 18.0;
 
 pub fn view(
@@ -107,11 +110,11 @@ pub fn view(
     for spec in &sheet.buttons {
         let made = made_button(mtm, spec, on_action);
         let wide = made.view.frame().size.width;
-        if used > 0.0 && used + SPACING + wide > width {
+        if used > 0.0 && used + BUTTON_GAP + wide > width {
             rows.push(Vec::new());
             used = 0.0;
         }
-        used += wide + if used > 0.0 { SPACING } else { 0.0 };
+        used += wide + if used > 0.0 { BUTTON_GAP } else { 0.0 };
         if let Some(row) = rows.last_mut() {
             row.push(made);
         }
@@ -154,7 +157,7 @@ pub fn view(
             made.view.setFrameOrigin(NSPoint::new(x, bottom));
             content.addSubview(&made.view);
             buttons.push(made);
-            x -= SPACING;
+            x -= BUTTON_GAP;
         }
         bottom += BUTTON_HEIGHT + ROW_GAP;
     }
@@ -171,6 +174,11 @@ fn made_button(mtm: MainThreadMarker, spec: &Button, on_action: fn(UiAction)) ->
         rect(0.0, 0.0, BUTTON_WIDTH, BUTTON_HEIGHT),
         move || on_action(action.clone()),
     );
+    // Small controls keep a row of actions quiet.
+    made.view.setControlSize(NSControlSize::Small);
+    made.view.setFont(Some(&NSFont::systemFontOfSize(
+        NSFont::smallSystemFontSize(),
+    )));
     made.view.sizeToFit();
     let width = made.view.frame().size.width.clamp(BUTTON_WIDTH, MAX_BUTTON);
     made.view.setFrameSize(NSSize::new(width, BUTTON_HEIGHT));

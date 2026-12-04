@@ -14,10 +14,10 @@ use super::reveal::reveal;
 pub const PRESENT: &str = "present_reply";
 
 /// Buttons the model may add beside Close, besides those under code blocks.
-const MAX_BUTTONS: usize = 5;
+const MAX_BUTTONS: usize = 4;
 const MAX_LABEL: usize = 14;
 /// Longest suggested answer and search, both shown whole on their button.
-const MAX_SAID: usize = 32;
+const MAX_SAID: usize = 24;
 const MAX_TITLE: usize = 48;
 const DISMISS_SECONDS: std::ops::RangeInclusive<u64> = 3..=30;
 const SEARCH: &str = "https://duckduckgo.com/";
@@ -98,7 +98,7 @@ pub fn spec() -> ToolSpec {
             copies a value quoted exactly in your reply; open_link opens a URL written in \
             your reply; say offers a short suggested answer such as Yes, No or Tell me more; \
             search looks a short query up on the web; read_aloud speaks the reply; \
-            copy_reply copies everything. Offer only what is useful."
+            copy_reply copies everything. Offer only what is useful, usually one or two."
             .into(),
         parameters: json!({
             "type": "object",

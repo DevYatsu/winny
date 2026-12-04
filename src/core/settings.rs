@@ -3,6 +3,9 @@
 
 use super::config::{self, Config, Provider};
 
+/// The tool through which the model opens the settings window.
+pub const OPEN_SETTINGS: &str = "open_settings";
+
 /// The word for "settings" in languages Apple's recognizer offers.
 const NOUNS: &[&str] = &[
     "settings",

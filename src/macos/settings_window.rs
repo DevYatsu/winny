@@ -23,7 +23,7 @@ use super::render::rect;
 use crate::adapters::config_file;
 use crate::core::config::{ApiKey, Config, Provider};
 use crate::core::llm::BoxFuture;
-use crate::core::settings::Form;
+use crate::core::settings::{Form, OPEN_SETTINGS};
 use crate::core::tool::{Declaration, Preview, Risk, Tool, ToolResult};
 
 const WIDTH: f64 = 520.0;
@@ -308,7 +308,7 @@ pub struct OpenSettings;
 
 impl Tool for OpenSettings {
     fn name(&self) -> &'static str {
-        "open_settings"
+        OPEN_SETTINGS
     }
 
     fn description(&self) -> &'static str {

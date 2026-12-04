@@ -68,7 +68,9 @@ impl Brain {
             Ok(client) => {
                 self.live = Some(Live {
                     client,
-                    conversation: Arc::new(Mutex::new(Conversation::new(transcript))),
+                    conversation: Arc::new(Mutex::new(
+                        Conversation::new(transcript).at(local_time()),
+                    )),
                     tools: Arc::new(
                         tools::standard(Arc::new(MacDesktop))
                             .with(SpotifyControl)
@@ -178,3 +180,23 @@ fn streaming(session: SessionId) -> impl Fn(&str) + Send + Sync {
     }
 }
 
+/// The local date and time, with the time zone, in English.
+fn local_time() -> String {
+    // SAFETY: `time` and `localtime_r` write only into the values passed, and
+    // `strftime` writes at most `buffer.len()` bytes and returns how many.
+    unsafe {
+        let now = libc::time(std::ptr::null_mut());
+        let mut local: libc::tm = std::mem::zeroed();
+        if libc::localtime_r(&now, &mut local).is_null() {
+            return String::new();
+        }
+        let mut buffer = [0u8; 96];
+        let written = libc::strftime(
+            buffer.as_mut_ptr().cast(),
+            buffer.len(),
+            c"%A %e %B %Y, %H:%M (%Z, UTC%z)".as_ptr(),
+            &local,
+        );
+        String::from_utf8_lossy(&buffer[..written]).replace("  ", " ")
+    }
+}

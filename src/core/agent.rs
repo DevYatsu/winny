@@ -71,6 +71,9 @@ pub struct Conversation {
     /// The arguments of the model's latest presentation, kept until the reply
     /// they belong to arrives.
     look: Option<String>,
+    /// The local date and time when the conversation began: the model has no
+    /// clock of its own.
+    now: Option<String>,
 }
 
 impl Conversation {
@@ -80,7 +83,15 @@ impl Conversation {
             turns: 0,
             ended: false,
             look: None,
+            now: None,
         }
+    }
+
+    /// Tells the model the local date and time, such as
+    /// "Friday 4 December 2026, 22:50 (CET, UTC+0100)".
+    pub fn at(mut self, now: String) -> Self {
+        self.now = Some(now);
+        self
     }
 
     /// Adds what the user said next.
@@ -139,6 +150,10 @@ impl Conversation {
         let mut specs = tools.specs();
         specs.push(end_conversation());
         specs.push(presentation::spec());
+        let system = match &self.now {
+            Some(now) => format!("{SYSTEM_PROMPT} It is now {now}."),
+            None => SYSTEM_PROMPT.to_owned(),
+        };
         // Pieces add up per request: each request's text starts afresh.
         let written = Mutex::new(String::new());
         let grow = |piece: &str| {
@@ -148,7 +163,7 @@ impl Conversation {
             }
         };
         let request = Request {
-            system: SYSTEM_PROMPT,
+            system: &system,
             messages: &self.messages,
             tools: &specs,
             on_text: on_text.map(|_| &grow as TextSink<'_>),

@@ -2,8 +2,10 @@
 
 use std::fmt;
 
-pub const DEFAULT_ENDPOINT: &str = "https://openrouter.ai/api/v1";
-pub const DEFAULT_MODEL: &str = "deepseek/deepseek-v4.1-flash";
+pub const DEFAULT_ENDPOINT: &str = "https://api.mistral.ai/v1";
+pub const DEFAULT_MODEL: &str = "deepseek-v4-1-flash-1017";
+pub const OPENAI_ENDPOINT: &str = "https://openrouter.ai/api/v1";
+pub const OPENAI_MODEL: &str = "deepseek/deepseek-v4.1-flash";
 pub const DEFAULT_HOTKEY: &str = "option+a";
 pub const ANTHROPIC_ENDPOINT: &str = "https://api.anthropic.com/v1";
 pub const ANTHROPIC_MODEL: &str = "claude-opus-5-5";
@@ -11,21 +13,25 @@ pub const ANTHROPIC_MODEL: &str = "claude-opus-5-5";
 /// The API format the endpoint speaks.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Provider {
+    /// The Responses API.
     #[default]
+    Responses,
+    /// OpenAI-compatible chat completions.
     OpenAi,
     Anthropic,
 }
 
 pub const SAMPLE: &str = r#"# winny settings. Every key is optional.
 
-# "openai" for any OpenAI-compatible endpoint, or "anthropic".
-provider = "openai"
+# "responses" for the Responses API, "openai" for OpenAI-compatible chat
+# completions, or "anthropic".
+provider = "responses"
 
 # The endpoint and model need tool support. The recommended setup is DeepSeek
-# through OpenRouter. A local server works too. For Anthropic, change provider
-# and remove endpoint and model to get its defaults.
-endpoint = "https://openrouter.ai/api/v1"
-model = "deepseek/deepseek-v4.1-flash"
+# through Mistral. After changing provider, remove endpoint and model to get
+# that provider's defaults.
+endpoint = "https://api.mistral.ai/v1"
+model = "deepseek-v4-1-flash-1017"
 
 # Leave empty for a local server that needs no key.
 api_key = ""
@@ -83,7 +89,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            provider: Provider::OpenAi,
+            provider: Provider::Responses,
             endpoint: DEFAULT_ENDPOINT.into(),
             model: DEFAULT_MODEL.into(),
             api_key: ApiKey::default(),
@@ -129,23 +135,32 @@ impl Config {
             }
         }
         // Each provider has its own defaults.
-        if config.provider == Provider::Anthropic {
-            if !has_endpoint {
-                config.endpoint = ANTHROPIC_ENDPOINT.into();
-            }
-            if !has_model {
-                config.model = ANTHROPIC_MODEL.into();
-            }
+        let (endpoint, model) = defaults(config.provider);
+        if !has_endpoint {
+            config.endpoint = endpoint.into();
+        }
+        if !has_model {
+            config.model = model.into();
         }
         Ok(config)
     }
 }
 
+/// The endpoint and model used when the file names neither.
+fn defaults(provider: Provider) -> (&'static str, &'static str) {
+    match provider {
+        Provider::Responses => (DEFAULT_ENDPOINT, DEFAULT_MODEL),
+        Provider::OpenAi => (OPENAI_ENDPOINT, OPENAI_MODEL),
+        Provider::Anthropic => (ANTHROPIC_ENDPOINT, ANTHROPIC_MODEL),
+    }
+}
+
 fn provider(value: &str) -> Result<Provider, String> {
     match value {
+        "responses" => Ok(Provider::Responses),
         "openai" => Ok(Provider::OpenAi),
         "anthropic" => Ok(Provider::Anthropic),
-        _ => Err("`provider` must be openai or anthropic".into()),
+        _ => Err("`provider` must be responses, openai or anthropic".into()),
     }
 }
 
@@ -204,6 +219,11 @@ mod tests {
 
     #[test]
     fn switching_provider_switches_the_defaults() {
+        let c = Config::parse("provider='openai'").unwrap();
+        assert_eq!(
+            (c.endpoint.as_str(), c.model.as_str()),
+            (OPENAI_ENDPOINT, OPENAI_MODEL)
+        );
         let c = Config::parse("provider='anthropic'").unwrap();
         assert_eq!(c.provider, Provider::Anthropic);
         assert_eq!(

@@ -2,26 +2,40 @@
 
 use std::fmt;
 
-use serde::Deserialize;
+pub const DEFAULT_ENDPOINT: &str = "https://openrouter.ai/api/v1";
+pub const DEFAULT_MODEL: &str = "deepseek/deepseek-v4.1-flash";
+pub const DEFAULT_HOTKEY: &str = "option+a";
 
-pub const SAMPLE: &str = r#"# winny settings.
+pub const SAMPLE: &str = r#"# winny settings. Every key is optional.
 
-# Any OpenAI-compatible endpoint with tool support. The recommended setup is
-# DeepSeek through OpenRouter. A local server works too.
+# The endpoint and model need tool support. The recommended setup is DeepSeek
+# through OpenRouter. A local server works too.
 endpoint = "https://openrouter.ai/api/v1"
 model = "deepseek/deepseek-v4.1-flash"
 
 # Leave empty for a local server that needs no key.
 api_key = ""
+
+# Speech language, such as "fr-FR". The default is the system language. It must
+# support on-device recognition on this Mac, and the model must understand it.
+# language = "en-US"
+
+# Needs at least one of option, command, control or shift. Restart winny after
+# changing it.
+hotkey = "option+a"
 "#;
 
 /// A secret that cannot leak through `Debug` formatting.
-#[derive(Clone, Default, Deserialize, PartialEq)]
+#[derive(Clone, Default, PartialEq)]
 pub struct ApiKey(String);
 
 impl ApiKey {
     pub fn expose(&self) -> &str {
         &self.0
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
     }
 
     /// Removes the key from text that is about to be shown or logged.
@@ -40,19 +54,88 @@ impl fmt::Debug for ApiKey {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Config {
     pub endpoint: String,
     pub model: String,
-    #[serde(default)]
     pub api_key: ApiKey,
+    /// `None` follows the system language.
+    pub language: Option<String>,
+    /// Checked by the adapter that knows the platform's key names.
+    pub hotkey: String,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            endpoint: DEFAULT_ENDPOINT.into(),
+            model: DEFAULT_MODEL.into(),
+            api_key: ApiKey::default(),
+            language: None,
+            hotkey: DEFAULT_HOTKEY.into(),
+        }
+    }
 }
 
 impl Config {
+    /// Every error names the offending key and never quotes a value, which
+    /// could be the API key.
     pub fn parse(text: &str) -> Result<Self, String> {
-        // The TOML error's source excerpt could contain the key, so only the
-        // message is kept.
-        toml::from_str(text).map_err(|e| e.message().to_owned())
+        let table: toml::Table = text.parse().map_err(|e: toml::de::Error| {
+            // The error's source excerpt could contain the key.
+            let line = e
+                .span()
+                .map_or(1, |s| text[..s.start].matches('\n').count() + 1);
+            format!("line {line}: {}", e.message())
+        })?;
+        let mut config = Self::default();
+        for (key, value) in table {
+            let value = value
+                .as_str()
+                .ok_or_else(|| format!("`{key}` must be a string in quotes"))?
+                .trim()
+                .to_owned();
+            match key.as_str() {
+                "endpoint" => config.endpoint = endpoint(value)?,
+                "model" => config.model = non_empty("model", value)?,
+                "api_key" => config.api_key = ApiKey(value),
+                "language" => config.language = language(value)?,
+                "hotkey" => config.hotkey = non_empty("hotkey", value)?,
+                _ => return Err(format!("unknown key `{key}`")),
+            }
+        }
+        Ok(config)
+    }
+}
+
+fn non_empty(key: &str, value: String) -> Result<String, String> {
+    if value.is_empty() {
+        Err(format!("`{key}` must not be empty"))
+    } else {
+        Ok(value)
+    }
+}
+
+fn endpoint(value: String) -> Result<String, String> {
+    match url::Url::parse(&value) {
+        Ok(url) if matches!(url.scheme(), "http" | "https") && url.has_host() => Ok(value),
+        _ => Err("`endpoint` must be an http or https URL".into()),
+    }
+}
+
+/// An empty value means the system language.
+fn language(value: String) -> Result<Option<String>, String> {
+    if value.is_empty() {
+        return Ok(None);
+    }
+    let shaped = value.split(['-', '_']).enumerate().all(|(i, part)| {
+        let length = if i == 0 { 2..=3 } else { 2..=8 };
+        length.contains(&part.len()) && part.chars().all(|c| c.is_ascii_alphanumeric())
+    });
+    if shaped {
+        Ok(Some(value))
+    } else {
+        Err("`language` must be a tag such as en-US".into())
     }
 }
 
@@ -61,16 +144,46 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_sample_parses() {
-        let config = Config::parse(SAMPLE).unwrap();
-        assert_eq!(config.endpoint, "https://openrouter.ai/api/v1");
+    fn the_sample_matches_the_defaults() {
+        assert_eq!(Config::parse(SAMPLE).unwrap(), Config::default());
+        assert_eq!(Config::parse("").unwrap(), Config::default());
+    }
+
+    #[test]
+    fn every_setting_can_be_set() {
+        let c = Config::parse(
+            "endpoint='http://localhost:11434/v1'\nmodel='m'\napi_key='k'\n\
+             language='fr-FR'\nhotkey='cmd+shift+space'",
+        )
+        .unwrap();
+        assert_eq!(c.language.as_deref(), Some("fr-FR"));
+        assert_eq!(c.hotkey, "cmd+shift+space");
+        assert_eq!(c.api_key.expose(), "k");
+    }
+
+    #[test]
+    fn errors_name_the_key() {
+        for (text, key) in [
+            ("colour='red'", "colour"),
+            ("model=3", "model"),
+            ("model=''", "model"),
+            ("endpoint='ftp://x'", "endpoint"),
+            ("endpoint='nonsense'", "endpoint"),
+            ("language='French please'", "language"),
+            ("hotkey=''", "hotkey"),
+        ] {
+            let error = Config::parse(text).unwrap_err();
+            assert!(error.contains(&format!("`{key}`")), "{text}: {error}");
+        }
     }
 
     #[test]
     fn neither_debug_nor_errors_reveal_the_key() {
-        let text = "endpoint='e'\nmodel='m'\napi_key='sk-secret'";
-        assert!(!format!("{:?}", Config::parse(text).unwrap()).contains("sk-secret"));
-        let error = Config::parse("api_key='sk-secret").unwrap_err();
-        assert!(!error.contains("sk-secret"), "{error}");
+        let config = Config::parse("api_key='sk-secret'").unwrap();
+        assert!(!format!("{config:?}").contains("sk-secret"));
+        for broken in ["api_key='sk-secret", "api_key=['sk-secret']"] {
+            let error = Config::parse(broken).unwrap_err();
+            assert!(!error.contains("sk-secret"), "{error}");
+        }
     }
 }

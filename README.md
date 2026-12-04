@@ -41,18 +41,30 @@ winny logs to `~/Library/Logs/winny.log`.
 
 ## Configuration
 
-Create `~/.config/voice-assistant/config.toml`. winny reads it at the start of every request.
+Settings live in `~/.config/voice-assistant/config.toml`. winny writes this sample there if the file is missing:
 
 ```toml
-# winny settings.
+# winny settings. Every key is optional.
 
-# Any OpenAI-compatible endpoint with tool support. The recommended setup is
-# DeepSeek through OpenRouter. A local server works too.
+# The endpoint and model need tool support. The recommended setup is DeepSeek
+# through OpenRouter. A local server works too.
 endpoint = "https://openrouter.ai/api/v1"
 model = "deepseek/deepseek-v4.1-flash"
 
 # Leave empty for a local server that needs no key.
 api_key = ""
+
+# Speech language, such as "fr-FR". The default is the system language. It must
+# support on-device recognition on this Mac, and the model must understand it.
+# language = "en-US"
+
+# Needs at least one of option, command, control or shift. Restart winny after
+# changing it.
+hotkey = "option+a"
 ```
 
-With this setup, the text of your request goes to OpenRouter and then to the model provider. Restrict the file with `chmod 600`.
+- winny reads the file at every activation. Only a hotkey change needs a restart.
+- An unknown key or invalid value shows an error that names the key.
+- The speech language must support on-device recognition on your Mac. The chosen model must also handle that language.
+- With a remote endpoint, the text of your request leaves your Mac. Clipboard text, selected text and command output leave it too when a request involves them.
+- winny logs a warning if other users can read a file that holds a key. Restrict it with `chmod 600`.

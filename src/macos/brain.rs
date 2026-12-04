@@ -54,7 +54,7 @@ impl Brain {
     pub fn ask(&mut self, session: SessionId, transcript: String) {
         self.cancel();
         let client = config_file::load()
-            .and_then(|config| OpenAiClient::new(config, TIMEOUT).map_err(|e| e.0));
+            .and_then(|settings| OpenAiClient::new(settings.config, TIMEOUT).map_err(|e| e.0));
         match client {
             Ok(client) => {
                 self.live = Some(Live {

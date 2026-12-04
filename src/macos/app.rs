@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use block2::RcBlock;
 use dispatch2::DispatchQueue;
+use global_hotkey::hotkey::{Code, HotKey, Modifiers};
 use objc2::MainThreadMarker;
 use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
 use objc2_foundation::NSTimer;
@@ -17,6 +18,7 @@ use super::hotkeys::Hotkeys;
 use super::listener::Listener;
 use super::log::log;
 use super::render::MacRenderer;
+use crate::adapters::config_file::{self, Settings};
 use crate::adapters::tools::clipboard::{SystemClipboard, TextClipboard};
 use crate::core::session::{
     Effect, Input, SessionController, SessionEvent, SessionId, State, StepId, UserEvent,
@@ -86,7 +88,14 @@ impl App {
             Effect::RegisterEscape => self.hotkeys.claim_escape(true),
             Effect::UnregisterEscape => self.hotkeys.claim_escape(false),
             Effect::StartDisplayTimer(session, state) => start_display_timer(session, state),
-            Effect::StartListening(session) => self.listener.start(session),
+            // Reading the config here surfaces mistakes before the user speaks.
+            Effect::StartListening(session) => match settings() {
+                Ok(settings) => {
+                    self.listener.language = settings.config.language;
+                    self.listener.start(session);
+                }
+                Err(message) => post(Input::Session(session, SessionEvent::Failed(message))),
+            },
             Effect::StopListening => self.listener.stop(),
             Effect::AskModel(session, transcript) => self.brain.ask(session, transcript),
             Effect::Cancel(_) => self.brain.cancel(),
@@ -97,6 +106,14 @@ impl App {
             Effect::ContinueModel(session, results) => self.brain.advance(session, results),
         }
     }
+}
+
+fn settings() -> Result<Settings, String> {
+    let settings = config_file::load()?;
+    for warning in &settings.warnings {
+        log!("{warning}");
+    }
+    Ok(settings)
 }
 
 fn on_ui_action(action: UiAction) {
@@ -149,7 +166,13 @@ pub fn run() {
         *slot.borrow_mut() = Some(App {
             controller: SessionController::new(),
             renderer: MacRenderer::new(mtm, on_ui_action),
-            hotkeys: Hotkeys::new(Hotkeys::default_activation()),
+            hotkeys: Hotkeys::new(settings().map_or_else(
+                |message| {
+                    log!("{message} Using option+a until it is fixed.");
+                    HotKey::new(Some(Modifiers::ALT), Code::KeyA)
+                },
+                |settings| settings.hotkey,
+            )),
             listener: Listener::default(),
             brain,
             card: None,

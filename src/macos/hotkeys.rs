@@ -1,6 +1,6 @@
 //! Global hotkeys. Esc is claimed only while a session exists.
 
-use global_hotkey::hotkey::{Code, HotKey, Modifiers};
+use global_hotkey::hotkey::{Code, HotKey};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 
 use super::app;
@@ -41,10 +41,6 @@ impl Hotkeys {
             escape,
             escape_registered: false,
         }
-    }
-
-    pub fn default_activation() -> HotKey {
-        HotKey::new(Some(Modifiers::ALT), Code::KeyA)
     }
 
     pub fn claim_escape(&mut self, claim: bool) {

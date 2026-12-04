@@ -75,7 +75,7 @@ pub enum UserEvent {
 /// Events reported by adapters on behalf of one session.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SessionEvent {
-    /// Number of speaker arcs the current microphone level lights.
+    /// The loudness step of the latest microphone buffer.
     AudioLevel(u8),
     /// The latest transcript of the whole utterance.
     Transcript(String),
@@ -169,7 +169,7 @@ impl SessionController {
         &self.session.transcript
     }
 
-    /// Lit speaker arcs. Zero outside Listening.
+    /// Microphone loudness step. Zero outside Listening.
     pub fn level(&self) -> u8 {
         match self.state {
             State::Listening => self.session.level,

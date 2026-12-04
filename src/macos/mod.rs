@@ -5,6 +5,7 @@ pub mod brain;
 pub mod button;
 mod desktop;
 pub mod glass;
+pub mod glyph;
 pub mod hotkeys;
 pub mod listener;
 pub mod log;

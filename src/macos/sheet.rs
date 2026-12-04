@@ -3,7 +3,8 @@
 use objc2::rc::Retained;
 use objc2::{MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSAccessibility, NSColor, NSFont, NSScrollView, NSScrollerStyle, NSTextField, NSView,
+    NSAccessibility, NSColor, NSControlSize, NSFont, NSScrollView, NSScrollerStyle, NSTextField,
+    NSView,
 };
 use objc2_foundation::{NSPoint, NSSize, NSString};
 
@@ -13,15 +14,15 @@ use super::render::rect;
 use crate::core::view::{Sheet, UiAction};
 
 const WIDTH: f64 = 380.0;
-const PADDING: f64 = 16.0;
+const PADDING: f64 = 20.0;
 const SPACING: f64 = 10.0;
 /// Longer text scrolls.
 const MAX_BODY: f64 = 320.0;
 const MAX_CONTEXT: f64 = 140.0;
 const SCROLLER: f64 = 16.0;
-const BUTTON_WIDTH: f64 = 90.0;
+const BUTTON_WIDTH: f64 = 104.0;
 const BUTTON_HEIGHT: f64 = 32.0;
-const RADIUS: f64 = 18.0;
+const RADIUS: f64 = 26.0;
 
 pub fn view(
     mtm: MainThreadMarker,
@@ -89,6 +90,11 @@ pub fn view(
             rect(x, PADDING - 4.0, BUTTON_WIDTH, BUTTON_HEIGHT),
             move || on_action(action.clone()),
         );
+        made.view.setControlSize(NSControlSize::Large);
+        // Only the button that runs something is tinted.
+        if matches!(spec.action, UiAction::Accept(_)) {
+            made.view.setBezelColor(Some(&NSColor::systemBlueColor()));
+        }
         made.view
             .setAccessibilityLabel(Some(&NSString::from_str(spec.accessibility_label)));
         content.addSubview(&made.view);

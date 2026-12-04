@@ -8,9 +8,9 @@ use super::session::{SessionController, State, Step, StepId};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Icon {
-    /// A speaker with `arcs` of its sound waves lit.
-    Speaker {
-        arcs: u8,
+    /// A waveform at `level`, from zero to [`super::level::STEPS`].
+    Voice {
+        level: u8,
     },
     Waiting,
     Approval,
@@ -71,8 +71,8 @@ impl ViewModel {
         let (icon, label) = match controller.state() {
             State::Idle => return Self::default(),
             State::Listening => (
-                Icon::Speaker {
-                    arcs: controller.level(),
+                Icon::Voice {
+                    level: controller.level(),
                 },
                 "winny is listening",
             ),
@@ -176,7 +176,7 @@ mod tests {
         c.handle(Input::User(UserEvent::Hotkey));
         assert_eq!(
             ViewModel::of(&c).hud.map(|h| h.icon),
-            Some(Icon::Speaker { arcs: 0 })
+            Some(Icon::Voice { level: 0 })
         );
         c.handle(Input::User(UserEvent::Escape));
         assert_eq!(ViewModel::of(&c), ViewModel::default());

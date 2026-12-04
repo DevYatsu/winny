@@ -1,9 +1,12 @@
-//! Microphone level: from PCM samples to the number of lit speaker arcs.
+//! Microphone level: from PCM samples to a small number of loudness steps.
 
-pub const ARCS: u8 = 3;
+/// Loudest step. Zero is silence.
+pub const STEPS: u8 = 8;
 
-/// Loudness thresholds in dBFS (decibels relative to full scale), one per arc.
-const THRESHOLDS: [f32; ARCS as usize] = [-48.0, -36.0, -24.0];
+/// The quietest and loudest levels of the scale, in dBFS (decibels relative to
+/// full scale).
+const FLOOR: f32 = -50.0;
+const CEILING: f32 = -20.0;
 
 /// Root mean square amplitude of a buffer. An empty buffer is silent.
 pub fn rms(samples: &[f32]) -> f32 {
@@ -14,13 +17,15 @@ pub fn rms(samples: &[f32]) -> f32 {
     (sum / samples.len() as f32).sqrt()
 }
 
-/// How many arcs an RMS amplitude lights. Zero means silence.
-pub fn arcs(rms: f32) -> u8 {
+/// The step an RMS amplitude falls on, linear in decibels.
+pub fn step(rms: f32) -> u8 {
     if rms <= 0.0 {
         return 0;
     }
-    let db = 20.0 * rms.log10();
-    THRESHOLDS.iter().filter(|t| db > **t).count() as u8
+    let position = (20.0 * rms.log10() - FLOOR) / (CEILING - FLOOR);
+    (position * f32::from(STEPS))
+        .ceil()
+        .clamp(0.0, f32::from(STEPS)) as u8
 }
 
 #[cfg(test)]
@@ -34,11 +39,11 @@ mod tests {
     }
 
     #[test]
-    fn louder_audio_lights_more_arcs() {
-        assert_eq!(arcs(0.0), 0);
-        assert_eq!(arcs(0.001), 0); // -60 dBFS: room noise
-        assert_eq!(arcs(0.008), 1); // -42 dBFS
-        assert_eq!(arcs(0.03), 2); // -30 dBFS
-        assert_eq!(arcs(0.5), 3);
+    fn louder_audio_reaches_higher_steps() {
+        assert_eq!(step(0.0), 0);
+        assert_eq!(step(0.001), 0); // -60 dBFS: room noise
+        assert!(step(0.008) > 0); // -42 dBFS: quiet speech
+        assert!(step(0.03) > step(0.008));
+        assert_eq!(step(0.5), STEPS);
     }
 }

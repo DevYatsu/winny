@@ -5,10 +5,10 @@ Checks that need a human on a real Mac. Close each issue once its boxes pass. Bu
 ## #5 Live microphone level
 
 - [ ] The first Option+A shows the microphone permission prompt.
-- [ ] The arcs follow speech volume and rest during silence.
+- [ ] The waveform bars follow speech volume and rest as dots during silence.
 - [ ] Esc turns the macOS microphone indicator off.
 - [ ] A denied permission shows an error and returns to Idle.
-- [ ] Reduce Motion shows the calmer indicator.
+- [ ] Reduce Motion shows a single dot that only grows while you speak.
 
 ## #6 On-device transcription
 
@@ -101,3 +101,10 @@ Unit tests cover the synthesized files and when the completion chime plays. `NSS
 - [ ] Wake and completion sound distinct and soft.
 - [ ] The wake chime does not appear in the transcript, and your first word is not cut off.
 - [ ] The checkmark and the error triangle look clearly different.
+
+## HUD redesign
+
+The HUD is a circle with its own shape per state: a five-bar waveform (listening), three pulsing dots (working), a hand (approval), a speech bubble (answer), a checkmark (done) and a triangle (error). Static light and dark renders were checked off screen, on solid backgrounds in place of Liquid Glass.
+
+- [ ] The bars move smoothly and the dots pulse in the running app.
+- [ ] The round Liquid Glass background looks right over your desktop.

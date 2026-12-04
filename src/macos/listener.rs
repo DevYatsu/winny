@@ -209,8 +209,8 @@ impl Capture {
                     }
                     let buffer = buffer.as_ref();
                     sink.appendAudioPCMBuffer(buffer);
-                    let arcs = level::arcs(level::rms(first_channel(buffer)));
-                    app::post(Input::Session(session, SessionEvent::AudioLevel(arcs)));
+                    let step = level::step(level::rms(first_channel(buffer)));
+                    app::post(Input::Session(session, SessionEvent::AudioLevel(step)));
                 },
             );
             input.installTapOnBus_bufferSize_format_block(

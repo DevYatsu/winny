@@ -15,6 +15,7 @@ use objc2_foundation::NSTimer;
 
 use super::brain::Brain;
 use super::hotkeys::Hotkeys;
+use super::keychain::Keychain;
 use super::listener::Listener;
 use super::log::log;
 use super::render::MacRenderer;
@@ -128,7 +129,7 @@ impl App {
 }
 
 fn settings() -> Result<Settings, String> {
-    let settings = config_file::load()?;
+    let settings = config_file::load(&Keychain)?;
     for warning in &settings.warnings {
         log!("{warning}");
     }

@@ -56,8 +56,9 @@ provider = "responses"
 endpoint = "https://api.mistral.ai/v1"
 model = "deepseek-v4-1-flash-1017"
 
-# Leave empty for a local server that needs no key.
-api_key = ""
+# The API key is not kept here. Store it in the macOS Keychain with:
+#   winny.app/Contents/MacOS/winny set-key
+# A local server that needs no key works without one.
 
 # Speech language, such as "fr-FR". The default is the system language. It must
 # support on-device recognition on this Mac, and the model must understand it.
@@ -72,12 +73,23 @@ hotkey = "option+a"
 - An unknown key or invalid value shows an error that names the key.
 - The speech language must support on-device recognition on your Mac. The chosen model must also handle that language.
 - With a remote endpoint, the text of your request leaves your Mac. Clipboard text, selected text and command output leave it too when a request involves them.
-- winny logs a warning if other users can read a file that holds a key. Restrict it with `chmod 600`.
+
+### API key
+
+The key lives in the macOS Keychain, filed under the endpoint's host. Store it once:
+
+```sh
+target/winny.app/Contents/MacOS/winny set-key
+```
+
+- The command reads the key without echoing it.
+- If you put `api_key = "..."` in the config file, winny moves it to the Keychain the next time it reads the file, and removes the line.
+- An ad-hoc signature changes with every build, so macOS may ask you to allow access again after a rebuild. A stable `CODESIGN_IDENTITY` avoids that.
 
 ### Mistral
 
-The default provider is the Responses API on Mistral. The app does not read the repository `.env`: put your key in `api_key` in the config file.
+The default provider is the Responses API on Mistral. The app does not read the repository `.env`: store your key with `set-key`.
 
 ### Anthropic
 
-For Anthropic, set `provider = "anthropic"`, your Anthropic `api_key`, and remove `endpoint` and `model`. winny then uses `https://api.anthropic.com/v1` and `claude-opus-5-5`. With that endpoint and a model that supports it, winny asks for server-side fallback (beta): if the model declines a request, Anthropic retries it on another Claude model.
+For Anthropic, set `provider = "anthropic"`, store your Anthropic key with `set-key`, and remove `endpoint` and `model`. winny then uses `https://api.anthropic.com/v1` and `claude-opus-5-5`. With that endpoint and a model that supports it, winny asks for server-side fallback (beta): if the model declines a request, Anthropic retries it on another Claude model.

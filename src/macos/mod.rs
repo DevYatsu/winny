@@ -7,6 +7,7 @@ mod desktop;
 pub mod glass;
 pub mod glyph;
 pub mod hotkeys;
+pub mod keychain;
 pub mod listener;
 pub mod log;
 pub mod panel;

@@ -29,7 +29,7 @@ pub async fn send(request: reqwest::RequestBuilder, key: &ApiKey) -> Result<Stri
         return Ok(text);
     }
     let advice = match status.as_u16() {
-        401 | 403 => "Check api_key in the config file.",
+        401 | 403 => "Check your API key. Store it again with `winny set-key`.",
         404 => "Check endpoint and model in the config file.",
         429 => "Wait a moment, or check your quota.",
         _ => "Try again later.",

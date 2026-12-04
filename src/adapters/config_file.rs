@@ -3,12 +3,13 @@
 
 use std::fs;
 use std::io::{ErrorKind, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use global_hotkey::hotkey::{Code, HotKey};
 
-use crate::core::config::{Config, SAMPLE};
+use crate::core::config::{ApiKey, Config, SAMPLE};
+use crate::core::secrets::SecretStore;
 
 #[derive(Debug)]
 pub struct Settings {
@@ -22,13 +23,13 @@ pub fn path() -> Option<PathBuf> {
     std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config/winny/config.toml"))
 }
 
-pub fn load() -> Result<Settings, String> {
+pub fn load(secrets: &dyn SecretStore) -> Result<Settings, String> {
     let path = path().ok_or("HOME is not set, so the config file cannot be found.")?;
-    load_from(&path)
+    load_from(&path, secrets)
 }
 
 /// A missing file yields the defaults, and a sample is written in its place.
-pub fn load_from(path: &Path) -> Result<Settings, String> {
+pub fn load_from(path: &Path, secrets: &dyn SecretStore) -> Result<Settings, String> {
     let mut warnings = Vec::new();
     let text = match fs::read_to_string(path) {
         Ok(text) => text,
@@ -42,20 +43,62 @@ pub fn load_from(path: &Path) -> Result<Settings, String> {
         Err(e) => return Err(format!("Cannot read {}: {e}.", path.display())),
     };
     let fix = |e: String| format!("Fix {}: {e}.", path.display());
-    let config = Config::parse(&text).map_err(fix)?;
+    let mut config = Config::parse(&text).map_err(fix)?;
     let hotkey = hotkey(&config.hotkey).map_err(fix)?;
-    let readable_by_others = fs::metadata(path).is_ok_and(|m| m.permissions().mode() & 0o044 != 0);
-    if !config.api_key.is_empty() && readable_by_others {
-        warnings.push(format!(
-            "other users can read the API key. Run: chmod 600 {}",
-            path.display()
-        ));
+    let account = config.key_account();
+    if config.api_key.is_empty() {
+        config.api_key = secrets
+            .read(&account)
+            .map_err(|e| format!("Cannot read the API key from the Keychain: {e}."))?
+            .unwrap_or_default();
+    } else {
+        // A key typed into the file is moved to secure storage.
+        match migrate(path, &text, &account, &config.api_key, secrets) {
+            Ok(()) => warnings.push(format!(
+                "moved the API key for {account} from {} to the Keychain",
+                path.display()
+            )),
+            Err(e) => warnings.push(format!("the API key is still in {}: {e}", path.display())),
+        }
     }
     Ok(Settings {
         config,
         hotkey,
         warnings,
     })
+}
+
+/// Stores the key, checks that it reads back, and only then removes it from
+/// the file.
+fn migrate(
+    path: &Path,
+    text: &str,
+    account: &str,
+    key: &ApiKey,
+    secrets: &dyn SecretStore,
+) -> Result<(), String> {
+    secrets.write(account, key)?;
+    if secrets.read(account)?.as_ref() != Some(key) {
+        return Err("the stored key did not read back".into());
+    }
+    let cleaned: String = text
+        .split_inclusive('\n')
+        .map(|line| {
+            let assigns_key = line
+                .trim_start()
+                .strip_prefix("api_key")
+                .is_some_and(|rest| rest.trim_start().starts_with('='));
+            if assigns_key {
+                "# The API key is in the macOS Keychain.\n"
+            } else {
+                line
+            }
+        })
+        .collect();
+    if !Config::parse(&cleaned)?.api_key.is_empty() {
+        return Err("remove the api_key line by hand".into());
+    }
+    fs::write(path, cleaned).map_err(|e| e.to_string())
 }
 
 fn write_sample(path: &Path) -> std::io::Result<()> {
@@ -86,7 +129,33 @@ fn hotkey(text: &str) -> Result<HotKey, String> {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    use std::os::unix::fs::PermissionsExt;
+
     use super::*;
+
+    #[derive(Default)]
+    struct Memory {
+        keys: RefCell<HashMap<String, ApiKey>>,
+        locked: bool,
+    }
+
+    impl SecretStore for Memory {
+        fn read(&self, account: &str) -> Result<Option<ApiKey>, String> {
+            Ok(self.keys.borrow().get(account).cloned())
+        }
+
+        fn write(&self, account: &str, secret: &ApiKey) -> Result<(), String> {
+            if self.locked {
+                return Err("locked".into());
+            }
+            self.keys
+                .borrow_mut()
+                .insert(account.into(), secret.clone());
+            Ok(())
+        }
+    }
 
     fn scratch(name: &str) -> PathBuf {
         let directory =
@@ -95,28 +164,55 @@ mod tests {
         directory.join("config.toml")
     }
 
+    fn file(name: &str, text: &str) -> PathBuf {
+        let path = scratch(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, text).unwrap();
+        path
+    }
+
     #[test]
     fn a_missing_file_yields_defaults_and_a_private_sample() {
         let path = scratch("missing");
-        let settings = load_from(&path).unwrap();
+        let store = Memory::default();
+        let settings = load_from(&path, &store).unwrap();
         assert_eq!(settings.config, Config::default());
         assert_eq!(fs::read_to_string(&path).unwrap(), SAMPLE);
         assert_eq!(
             fs::metadata(&path).unwrap().permissions().mode() & 0o777,
             0o600
         );
-        assert!(load_from(&path).unwrap().warnings.is_empty());
+        assert!(load_from(&path, &store).unwrap().warnings.is_empty());
     }
 
     #[test]
-    fn a_readable_key_is_warned_about() {
-        let path = scratch("readable");
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(&path, "api_key='k'").unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
-        assert!(load_from(&path).unwrap().warnings[0].contains("chmod 600"));
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
-        assert!(load_from(&path).unwrap().warnings.is_empty());
+    fn a_key_in_the_file_moves_to_the_secret_store() {
+        let path = file("migrate", "model='m'\n  api_key = 'sk-secret'\n# kept\n");
+        let store = Memory::default();
+        let settings = load_from(&path, &store).unwrap();
+        assert_eq!(settings.config.api_key.expose(), "sk-secret");
+        assert!(settings.warnings[0].contains("Keychain"));
+        let left = fs::read_to_string(&path).unwrap();
+        assert!(
+            !left.contains("sk-secret") && left.contains("model='m'") && left.contains("# kept")
+        );
+        let again = load_from(&path, &store).unwrap();
+        assert_eq!(again.config.api_key.expose(), "sk-secret");
+        assert!(again.warnings.is_empty());
+    }
+
+    #[test]
+    fn the_file_is_left_alone_when_the_store_refuses() {
+        let path = file("locked", "api_key='sk-secret'");
+        let store = Memory {
+            locked: true,
+            ..Memory::default()
+        };
+        let settings = load_from(&path, &store).unwrap();
+        assert_eq!(settings.config.api_key.expose(), "sk-secret");
+        assert!(settings.warnings[0].contains("still in"));
+        assert!(!settings.warnings[0].contains("sk-secret"));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "api_key='sk-secret'");
     }
 
     #[test]

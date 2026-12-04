@@ -9,6 +9,7 @@ pub mod llm;
 pub mod registry;
 pub mod reveal;
 pub mod schema;
+pub mod secrets;
 pub mod session;
 pub mod tool;
 pub mod view;

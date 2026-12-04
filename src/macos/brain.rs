@@ -10,6 +10,7 @@ use tokio::task::AbortHandle;
 
 use super::app;
 use super::desktop::MacDesktop;
+use super::keychain::Keychain;
 use super::shell::RunCommand;
 use super::spotify::SpotifyControl;
 use crate::adapters::config_file;
@@ -52,8 +53,8 @@ impl Brain {
     /// without a restart.
     pub fn ask(&mut self, session: SessionId, transcript: String) {
         self.cancel();
-        let client =
-            config_file::load().and_then(|settings| llm_client(settings.config).map_err(|e| e.0));
+        let client = config_file::load(&Keychain)
+            .and_then(|settings| llm_client(settings.config).map_err(|e| e.0));
         match client {
             Ok(client) => {
                 self.live = Some(Live {

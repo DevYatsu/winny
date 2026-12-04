@@ -33,8 +33,9 @@ provider = "responses"
 endpoint = "https://api.mistral.ai/v1"
 model = "deepseek-v4-1-flash-1017"
 
-# Leave empty for a local server that needs no key.
-api_key = ""
+# The API key is not kept here. Store it in the macOS Keychain with:
+#   winny.app/Contents/MacOS/winny set-key
+# A local server that needs no key works without one.
 
 # Speech language, such as "fr-FR". The default is the system language. It must
 # support on-device recognition on this Mac, and the model must understand it.
@@ -50,6 +51,10 @@ hotkey = "option+a"
 pub struct ApiKey(String);
 
 impl ApiKey {
+    pub fn new(key: String) -> Self {
+        Self(key)
+    }
+
     pub fn expose(&self) -> &str {
         &self.0
     }
@@ -100,6 +105,21 @@ impl Default for Config {
 }
 
 impl Config {
+    /// Under which name the key is kept: the endpoint's host and port, so that
+    /// a key is only ever sent to the service it was stored for.
+    pub fn key_account(&self) -> String {
+        url::Url::parse(&self.endpoint)
+            .ok()
+            .and_then(|url| {
+                let host = url.host_str()?;
+                Some(match url.port() {
+                    Some(port) => format!("{host}:{port}"),
+                    None => host.to_owned(),
+                })
+            })
+            .unwrap_or_else(|| self.endpoint.clone())
+    }
+
     /// Every error names the offending key and never quotes a value, which
     /// could be the API key.
     pub fn parse(text: &str) -> Result<Self, String> {
@@ -236,6 +256,13 @@ provider='anthropic'",
         )
         .unwrap();
         assert_eq!(c.model, "claude-haiku-5-5");
+    }
+
+    #[test]
+    fn keys_are_filed_by_host() {
+        assert_eq!(Config::default().key_account(), "api.mistral.ai");
+        let local = Config::parse("endpoint='http://localhost:11434/v1'").unwrap();
+        assert_eq!(local.key_account(), "localhost:11434");
     }
 
     #[test]

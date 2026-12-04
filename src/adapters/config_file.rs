@@ -1,4 +1,4 @@
-//! Loads `~/.config/voice-assistant/config.toml`. A bundled app does not
+//! Loads `~/.config/winny/config.toml`. A bundled app does not
 //! inherit shell variables, so a file is the only configuration source.
 
 use std::fs;
@@ -19,8 +19,7 @@ pub struct Settings {
 }
 
 pub fn path() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .map(|home| PathBuf::from(home).join(".config/voice-assistant/config.toml"))
+    std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config/winny/config.toml"))
 }
 
 pub fn load() -> Result<Settings, String> {

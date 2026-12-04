@@ -41,7 +41,7 @@ winny logs to `~/Library/Logs/winny.log`.
 
 ## Configuration
 
-Settings live in `~/.config/voice-assistant/config.toml`. winny writes this sample there if the file is missing:
+Settings live in `~/.config/winny/config.toml`. winny writes this sample there if the file is missing:
 
 ```toml
 # winny settings. Every key is optional.

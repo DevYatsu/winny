@@ -40,8 +40,26 @@ pub enum UiAction {
     Speak(String),
     /// Answer with exactly this.
     Say(String),
+    /// Open the compact keyboard prompt to type a reply.
+    TypeReply,
+    /// Dismiss the current sheet / overlay (same as Esc).
+    Dismiss,
+    /// Open winny's settings window.
+    OpenSettings,
     Accept(StepId),
     Reject(StepId),
+}
+
+/// Visual state of an approval card's Accept button during the safety cooldown.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AcceptState {
+    /// Within the 600 ms click guard: button is dimmed/disabled.
+    Locked,
+    /// Clickable, but Return key guard (1500 ms) is still active.
+    ClickReady,
+    /// Both click and Return key are armed (`Accept ↵`).
+    #[default]
+    KeyReady,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -99,6 +117,10 @@ pub struct Sheet {
     pub buttons: Vec<Button>,
     /// Set while the model waits for the user to go on.
     pub turn: Option<Turn>,
+    /// Optional custom label for the turn row (e.g. real shortcut or live transcript).
+    pub turn_label: Option<String>,
+    /// Cooldown state of the Accept button on approval cards.
+    pub accept_state: AcceptState,
     pub design: Design,
     /// The first line, taken out of the body to be shown large.
     pub lead: Option<String>,
@@ -113,6 +135,16 @@ pub struct ViewModel {
 impl ViewModel {
     /// Describes the current session. Idle shows nothing.
     pub fn of(controller: &SessionController) -> Self {
+        Self::of_with_context(controller, None, AcceptState::KeyReady)
+    }
+
+    /// Describes the current session with the configured hotkey label and
+    /// approval-card cooldown state for live UI hints.
+    pub fn of_with_context(
+        controller: &SessionController,
+        hotkey: Option<&str>,
+        accept_state: AcceptState,
+    ) -> Self {
         let (icon, label) = match controller.state() {
             State::Idle => return Self::default(),
             State::Listening => (
@@ -134,7 +166,7 @@ impl ViewModel {
             State::Error => (Icon::Warning, "winny failed"),
         };
         let reply = |listening: bool| {
-            bubble(
+            let mut sheet = bubble(
                 controller.message(),
                 Format::Markdown,
                 controller.look(),
@@ -142,7 +174,17 @@ impl ViewModel {
                     listening,
                     can_reply: controller.can_reply(),
                 },
-            )
+            );
+            if sheet.turn == Some(Turn::Listening) {
+                if let Some(live) = live_caption(controller.transcript()) {
+                    sheet.turn_label = Some(live);
+                }
+            } else if sheet.turn == Some(Turn::Paused)
+                && let Some(hk) = hotkey.map(format_hotkey).filter(|s| !s.is_empty())
+            {
+                sheet.turn_label = Some(format!("Your turn · {hk} to reply"));
+            }
+            sheet
         };
         let sheet = match controller.state() {
             // The reply fills in as the model writes it. Its buttons wait for
@@ -168,12 +210,20 @@ impl ViewModel {
                     Shown::default(),
                 );
                 sheet.heading = "Something went wrong".into();
+                sheet.buttons.push(button(
+                    "Open Settings",
+                    "Open winny settings",
+                    UiAction::OpenSettings,
+                ));
                 Some(sheet)
             }
-            State::AwaitingApproval => controller.current_step().map(|step| card(controller, step)),
+            State::AwaitingApproval => controller
+                .current_step()
+                .map(|step| card(controller, step, accept_state)),
             _ => None,
         };
         let caption = match controller.state() {
+            State::Listening => live_caption(controller.transcript()),
             State::Executing => controller.current_step().map(|s| s.request.title.clone()),
             _ => None,
         };
@@ -188,8 +238,40 @@ impl ViewModel {
     }
 }
 
+/// Formats a config hotkey like `"option+a"` into macOS symbols (`"⌥A"`).
+pub fn format_hotkey(raw: &str) -> String {
+    let mut out = String::new();
+    for part in raw.split('+').map(str::trim).filter(|s| !s.is_empty()) {
+        match part.to_ascii_lowercase().as_str() {
+            "cmd" | "command" | "super" | "meta" => out.push('⌘'),
+            "opt" | "option" | "alt" => out.push('⌥'),
+            "ctrl" | "control" => out.push('⌃'),
+            "shift" => out.push('⇧'),
+            "space" => out.push_str("Space"),
+            "return" | "enter" => out.push('↵'),
+            other => out.push_str(&other.to_ascii_uppercase()),
+        }
+    }
+    out
+}
+
+/// Keeps the tail of a live transcript short enough to fit in the HUD pill.
+fn live_caption(transcript: &str) -> Option<String> {
+    let trimmed = transcript.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    const MAX_CHARS: usize = 42;
+    let count = trimmed.chars().count();
+    if count <= MAX_CHARS {
+        return Some(trimmed.to_owned());
+    }
+    let tail: String = trimmed.chars().skip(count - (MAX_CHARS - 1)).collect();
+    Some(format!("…{}", tail.trim_start()))
+}
+
 /// The approval card for one step.
-fn card(controller: &SessionController, step: &Step) -> Sheet {
+fn card(controller: &SessionController, step: &Step, accept_state: AcceptState) -> Sheet {
     let request = &step.request;
     let context = controller.last_output().map(|(done, result)| {
         let text = match &result.message {
@@ -203,7 +285,7 @@ fn card(controller: &SessionController, step: &Step) -> Sheet {
         )
     });
     Sheet {
-        heading: format!("{}? ({})", request.title, request.risk.label()),
+        heading: format!("{}?", request.title),
         context,
         body: reveal(&request.input),
         format: Format::Exact,
@@ -223,6 +305,8 @@ fn card(controller: &SessionController, step: &Step) -> Sheet {
             ),
         ],
         turn: None,
+        turn_label: None,
+        accept_state,
         design: Design::Standard,
         lead: None,
     }
@@ -323,6 +407,8 @@ fn bubble(text: &str, format: Format, look: &Presentation, shown: Shown) -> Shee
         code_buttons,
         buttons: footer,
         turn,
+        turn_label: None,
+        accept_state: AcceptState::KeyReady,
         design,
         lead,
     }
@@ -409,9 +495,13 @@ mod tests {
 
     #[test]
     fn answers_and_errors_use_the_same_bubble() {
-        for (event, heading) in [
-            (SessionEvent::ModelAnswer("text".into()), ""),
-            (SessionEvent::Failed("text".into()), "Something went wrong"),
+        for (event, heading, expected_buttons) in [
+            (SessionEvent::ModelAnswer("text".into()), "", vec![]),
+            (
+                SessionEvent::Failed("text".into()),
+                "Something went wrong",
+                vec!["Open Settings"],
+            ),
         ] {
             let mut c = SessionController::new();
             c.handle(Input::User(UserEvent::Hotkey));
@@ -424,7 +514,8 @@ mod tests {
                 (sheet.heading.as_str(), sheet.body.as_str()),
                 (heading, "text")
             );
-            assert!(sheet.buttons.is_empty());
+            let labels: Vec<_> = sheet.buttons.iter().map(|b| b.label.as_str()).collect();
+            assert_eq!(labels, expected_buttons);
             assert_eq!(sheet.turn, None);
         }
     }
@@ -556,5 +647,20 @@ mod tests {
         assert_eq!(sheet.format, Format::Exact);
         let labels: Vec<_> = sheet.buttons.iter().map(|b| b.label.as_str()).collect();
         assert_eq!(labels, ["Reject", "Accept"]);
+    }
+
+    #[test]
+    fn error_sheet_offers_an_open_settings_button() {
+        let mut c = SessionController::new();
+        c.handle(Input::User(UserEvent::Hotkey));
+        let id = c.session_id().unwrap();
+        c.handle(Input::Session(
+            id,
+            SessionEvent::Failed("fr-FR cannot be recognized on this Mac.".into()),
+        ));
+        let sheet = ViewModel::of(&c).sheet.unwrap();
+        assert_eq!(sheet.buttons.len(), 1);
+        assert_eq!(sheet.buttons[0].label, "Open Settings");
+        assert_eq!(sheet.buttons[0].action, UiAction::OpenSettings);
     }
 }

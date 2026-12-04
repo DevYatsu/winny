@@ -75,6 +75,10 @@ pub enum UserEvent {
     Reject(StepId),
     /// A suggested answer was clicked.
     Say(String),
+    /// User typed a prompt or follow-up directly via keyboard.
+    SubmitText(String),
+    /// Reopen a previous reply from history.
+    ShowReply(Reply),
     /// Stop listening, but keep the reply and the conversation.
     Mute,
 }
@@ -308,6 +312,21 @@ impl SessionController {
                 self.new_turn();
                 self.say(text, fx);
             }
+            (UserEvent::SubmitText(text), state) => self.submit_text(text, state, fx),
+            (UserEvent::ShowReply(reply), Idle | Answer | Done | Error) => {
+                if self.state == Idle {
+                    fx.push(Effect::RegisterEscape);
+                }
+                self.last_session += 1;
+                self.session = Session {
+                    id: self.last_session,
+                    message: reply.text,
+                    look: reply.look,
+                    open: false,
+                    ..Session::default()
+                };
+                self.state = State::Answer;
+            }
             (UserEvent::Mute, FollowUp) => self.stop_waiting(fx),
             (UserEvent::Accept(id), AwaitingApproval) if self.is_current(id) => {
                 self.execute(fx);
@@ -316,7 +335,11 @@ impl SessionController {
                 self.reject(fx);
             }
             (
-                UserEvent::Accept(_) | UserEvent::Reject(_) | UserEvent::Say(_) | UserEvent::Mute,
+                UserEvent::Accept(_)
+                | UserEvent::Reject(_)
+                | UserEvent::Say(_)
+                | UserEvent::ShowReply(_)
+                | UserEvent::Mute,
                 _,
             ) => {}
         }
@@ -424,6 +447,51 @@ impl SessionController {
         self.session.id = self.last_session;
         self.session.transcript.clear();
         self.session.level = 0;
+    }
+
+    fn submit_text(&mut self, raw: String, state: State, fx: &mut Vec<Effect>) {
+        let text = raw.trim().to_owned();
+        if text.is_empty() {
+            return;
+        }
+        if is_settings_request(&text) {
+            if matches!(state, State::Listening | State::FollowUp) {
+                fx.push(Effect::StopListening);
+            }
+            fx.push(Effect::OpenSettings);
+            if state != State::Idle {
+                self.end(fx);
+            }
+            return;
+        }
+        match state {
+            State::FollowUp => {
+                fx.push(Effect::StopListening);
+                self.say(text, fx);
+            }
+            State::Answer if self.session.open => {
+                self.new_turn();
+                self.say(text, fx);
+            }
+            State::Listening => {
+                fx.push(Effect::StopListening);
+                self.think();
+                fx.push(Effect::AskModel(SessionId(self.session.id), text));
+            }
+            State::Idle | State::Answer | State::Done | State::Error => {
+                if state == State::Idle {
+                    fx.push(Effect::RegisterEscape);
+                }
+                self.last_session += 1;
+                self.session = Session {
+                    id: self.last_session,
+                    ..Session::default()
+                };
+                self.think();
+                fx.push(Effect::AskModel(SessionId(self.session.id), text));
+            }
+            State::Thinking | State::AwaitingApproval | State::Executing => {}
+        }
     }
 
     fn say(&mut self, text: String, fx: &mut Vec<Effect>) {

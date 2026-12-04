@@ -47,6 +47,8 @@ fn main() {
                     },
                 }],
                 turn: None,
+                turn_label: None,
+                accept_state: winny::core::view::AcceptState::KeyReady,
                 design: Default::default(),
                 lead: None,
             }),

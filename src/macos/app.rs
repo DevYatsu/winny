@@ -4,6 +4,7 @@
 //! callbacks reach it through [`post`], which also prevents re-entrancy.
 
 use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use block2::RcBlock;
@@ -19,19 +20,22 @@ use super::hotkeys::Hotkeys;
 use super::keychain::Keychain;
 use super::listener::Listener;
 use super::log::log;
+use super::prompt_window;
 use super::render::MacRenderer;
 use super::settings_window::{self, Purpose};
 use super::sound;
 use super::speech;
+use super::status_bar::StatusBar;
 use crate::adapters::config_file::{self, Settings};
 use crate::adapters::tools::clipboard::{SystemClipboard, TextClipboard};
 use crate::core::session::{
-    Effect, Input, SessionController, SessionEvent, SessionId, State, StepId, UserEvent,
+    Effect, Input, Reply, SessionController, SessionEvent, SessionId, State, StepId, UserEvent,
 };
-use crate::core::view::{Renderer, UiAction, ViewModel};
+use crate::core::view::{AcceptState, Renderer, UiAction, ViewModel};
 
 const DONE_SECONDS: f64 = 1.4;
 const ERROR_SECONDS: f64 = 12.0;
+const HISTORY_LIMIT: usize = 5;
 /// How long a card must be on screen before Accept counts.
 const READING_TIME: Duration = Duration::from_millis(600);
 /// Longer for Return, which the user may be pressing in another app.
@@ -41,12 +45,16 @@ pub(super) struct App {
     controller: SessionController,
     renderer: MacRenderer,
     hotkeys: Hotkeys,
+    hotkey_label: String,
+    _status_bar: StatusBar,
     pub(super) listener: Listener,
     brain: Brain,
     /// When the pending request went to the model, until its first response.
     asked: Option<Instant>,
     /// The step whose approval card is on screen, and since when.
     card: Option<(StepId, Instant)>,
+    /// Recent non-empty replies so accidentally dismissed answers can be reopened.
+    history: VecDeque<Reply>,
 }
 
 thread_local! {
@@ -69,8 +77,19 @@ pub fn post(input: Input) {
     on_main(move |app| app.handle(input));
 }
 
+/// Reads a snapshot of `App` synchronously on the main thread (for NSMenuDelegate).
+pub(super) fn with_app<R>(read: impl FnOnce(&App) -> R) -> Option<R> {
+    APP.with(|app| app.borrow().as_ref().map(read))
+}
+
 impl App {
     fn handle(&mut self, input: Input) {
+        if let Input::Session(_, SessionEvent::ModelReply(ref reply) | SessionEvent::ModelAnswer(ref reply)) =
+            input
+            && !reply.text.trim().is_empty()
+        {
+            self.record_reply(reply.clone());
+        }
         if matches!(
             input,
             Input::Session(
@@ -106,9 +125,68 @@ impl App {
             .flatten();
         if waiting != self.card.map(|(id, _)| id) {
             self.card = waiting.map(|id| (id, Instant::now()));
+            if let Some(step_id) = waiting {
+                schedule_card_refresh(step_id, READING_TIME);
+                schedule_card_refresh(step_id, KEY_READING_TIME);
+            }
         }
         self.hotkeys.claim_return(waiting.is_some());
-        self.renderer.render(&ViewModel::of(&self.controller));
+        self.render();
+    }
+
+    fn render(&mut self) {
+        let accept_state = match self.card {
+            Some((_, since)) if since.elapsed() < READING_TIME => AcceptState::Locked,
+            Some((_, since)) if since.elapsed() < KEY_READING_TIME => AcceptState::ClickReady,
+            _ => AcceptState::KeyReady,
+        };
+        let vm = ViewModel::of_with_context(
+            &self.controller,
+            Some(&self.hotkey_label),
+            accept_state,
+        );
+        self.renderer.render(&vm);
+    }
+
+    fn record_reply(&mut self, reply: Reply) {
+        if self.history.front().is_some_and(|r| r.text == reply.text) {
+            return;
+        }
+        self.history.push_front(reply);
+        self.history.truncate(HISTORY_LIMIT);
+    }
+
+    pub(super) fn recent_replies(&self) -> Vec<String> {
+        self.history.iter().map(|r| r.text.clone()).collect()
+    }
+
+    pub(super) fn reopen_reply(&mut self, index: usize) {
+        if let Some(reply) = self.history.get(index).cloned() {
+            self.handle(Input::User(UserEvent::ShowReply(reply)));
+        }
+    }
+
+    pub(super) fn reload_hotkey(&mut self, hotkey: HotKey, label: String) {
+        self.hotkeys.set_activation(hotkey);
+        self.hotkey_label = label;
+        self.render();
+    }
+
+    pub(super) fn open_type_prompt(&mut self) {
+        let placeholder = if self.controller.can_reply() {
+            "Type your reply…"
+        } else {
+            "Ask winny anything…"
+        };
+        prompt_window::open(placeholder);
+    }
+
+    pub(super) fn has_custom_overlay_position(&self) -> bool {
+        self.renderer.has_custom_position()
+    }
+
+    pub(super) fn reset_overlay_position(&mut self) {
+        self.renderer.reset_position();
     }
 
     /// Accepts the card on screen, once it has been there long enough to be
@@ -195,6 +273,12 @@ fn on_ui_action(action: UiAction) {
             }
         }
         UiAction::Say(words) => post(Input::User(UserEvent::Say(words))),
+        UiAction::TypeReply => on_main(|app| app.open_type_prompt()),
+        UiAction::Dismiss => post(Input::User(UserEvent::Escape)),
+        UiAction::OpenSettings => {
+            post(Input::User(UserEvent::Escape));
+            on_main(|_| settings_window::open(Purpose::Settings));
+        }
         UiAction::Speak(text) => {
             // The microphone closes first, or winny would hear itself.
             post(Input::User(UserEvent::Mute));
@@ -226,6 +310,20 @@ fn dismiss_after(session: SessionId, seconds: f64) {
     unsafe { NSTimer::scheduledTimerWithTimeInterval_repeats_block(seconds, false, &fire) };
 }
 
+fn schedule_card_refresh(step: StepId, after: Duration) {
+    let fire = RcBlock::new(move |_| {
+        on_main(move |app| {
+            if app.card.is_some_and(|(id, _)| id == step) {
+                app.render();
+            }
+        });
+    });
+    // SAFETY: the block is `'static` and runs on the main run loop.
+    unsafe {
+        NSTimer::scheduledTimerWithTimeInterval_repeats_block(after.as_secs_f64(), false, &fire)
+    };
+}
+
 /// Runs winny as an accessory app until the process is terminated.
 pub fn run() {
     let mtm = MainThreadMarker::new().expect("run() must be called on the main thread");
@@ -236,11 +334,18 @@ pub fn run() {
         Ok(brain) => brain,
         Err(e) => return log!("cannot start the async runtime: {e}"),
     };
-    let (hotkey, needs_setup) = match settings() {
-        Ok(settings) => (settings.hotkey, settings.config.needs_key()),
+    let (hotkey, hotkey_label, needs_setup) = match settings() {
+        Ok(settings) => {
+            let needs_key = settings.config.needs_key();
+            (settings.hotkey, settings.config.hotkey, needs_key)
+        }
         Err(message) => {
             log!("{message} Using option+a until it is fixed.");
-            (HotKey::new(Some(Modifiers::ALT), Code::KeyA), true)
+            (
+                HotKey::new(Some(Modifiers::ALT), Code::KeyA),
+                "option+a".into(),
+                true,
+            )
         }
     };
     APP.with(|slot| {
@@ -248,10 +353,13 @@ pub fn run() {
             controller: SessionController::new(),
             renderer: MacRenderer::new(mtm, on_ui_action),
             hotkeys: Hotkeys::new(hotkey),
+            hotkey_label,
+            _status_bar: StatusBar::new(mtm),
             listener: Listener::default(),
             brain,
             asked: None,
             card: None,
+            history: VecDeque::new(),
         });
     });
     // Queued, so the windows open once the run loop is running.

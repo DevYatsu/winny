@@ -117,6 +117,8 @@ fn main() {
             code_buttons,
             buttons: Vec::new(),
             turn,
+            turn_label: None,
+            accept_state: winny::core::view::AcceptState::KeyReady,
             design,
             lead: lead.map(String::from),
         }),

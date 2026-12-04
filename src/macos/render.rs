@@ -8,7 +8,7 @@ use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 use super::button::ActionButton;
 use super::glass;
 use super::glyph::{self, Glyph};
-use super::panel::FloatingPanel;
+use super::panel::{Anchor, FloatingPanel};
 use super::sheet;
 use crate::core::view::{Hud, Icon, Renderer, Sheet, UiAction, ViewModel};
 
@@ -18,6 +18,7 @@ const HUD_RADIUS: f64 = HUD_SIZE / 2.0;
 const CAPTION_PADDING: f64 = 18.0;
 pub struct MacRenderer {
     mtm: MainThreadMarker,
+    anchor: Anchor,
     hud: FloatingPanel,
     shown: ViewModel,
     /// The glyph on screen, kept to move it without rebuilding the panel.
@@ -30,15 +31,25 @@ pub struct MacRenderer {
 
 impl MacRenderer {
     pub fn new(mtm: MainThreadMarker, on_action: fn(UiAction)) -> Self {
+        let anchor = Anchor::new();
         Self {
             mtm,
-            hud: FloatingPanel::new(mtm),
+            anchor: anchor.clone(),
+            hud: FloatingPanel::new(mtm, anchor.clone()),
             shown: ViewModel::default(),
             glyph: None,
-            sheet: FloatingPanel::new(mtm),
+            sheet: FloatingPanel::new(mtm, anchor),
             buttons: Vec::new(),
             on_action,
         }
+    }
+
+    pub fn has_custom_position(&self) -> bool {
+        self.anchor.is_set()
+    }
+
+    pub fn reset_position(&self) {
+        self.anchor.clear();
     }
 
     fn render_sheet(&mut self, sheet: Option<&Sheet>) {

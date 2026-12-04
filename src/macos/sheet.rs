@@ -17,7 +17,7 @@ use super::glyph::reduce_motion;
 use super::render::rect;
 use super::rich;
 use crate::core::presentation::{Design, Tone, Width};
-use crate::core::view::{Button, Format, Sheet, Turn, UiAction};
+use crate::core::view::{AcceptState, Button, Format, Sheet, Turn, UiAction};
 
 const COMPACT: f64 = 260.0;
 const REGULAR: f64 = 340.0;
@@ -85,9 +85,15 @@ pub fn view(
         (true, true, Tone::Failure) => "Failed",
         _ => sheet.heading.as_str(),
     };
+    let close_space = 22.0;
     let heading = (!heading_text.is_empty()).then(|| {
         let symbol = if banner { TONE_SYMBOL + 4.0 } else { 0.0 };
-        let field = label(mtm, heading_text, Style::Heading, width - symbol);
+        let field = label(
+            mtm,
+            heading_text,
+            Style::Heading,
+            (width - symbol - close_space).max(60.0),
+        );
         // The heading's mark already differs by shape; color only supports it.
         let color = match (banner, sheet.tone) {
             (false, Tone::Neutral) => NSColor::secondaryLabelColor(),
@@ -145,7 +151,7 @@ pub fn view(
                     .iter()
                     .filter(|(at, _)| *at == block)
                     .map(|(_, spec)| {
-                        let made = made_button(mtm, spec, on_action);
+                        let made = made_button(mtm, spec, AcceptState::KeyReady, on_action);
                         // A borderless button keeps the corner of the code quiet.
                         made.view.setBordered(false);
                         let view = Retained::into_super(Retained::into_super(made.view.clone()));
@@ -179,7 +185,7 @@ pub fn view(
     let mut rows: Vec<Vec<ActionButton>> = vec![Vec::new()];
     let mut used = 0.0;
     for spec in &sheet.buttons {
-        let made = made_button(mtm, spec, on_action);
+        let made = made_button(mtm, spec, sheet.accept_state, on_action);
         let wide = made.view.frame().size.width;
         if used > 0.0 && used + BUTTON_GAP + wide > width {
             rows.push(Vec::new());
@@ -197,7 +203,9 @@ pub fn view(
     } else {
         rows.len() as f64 * (BUTTON_HEIGHT + ROW_GAP) - ROW_GAP + SPACING
     };
-    let turn = sheet.turn.map(|turn| turn_row(mtm, turn, width));
+    let turn = sheet
+        .turn
+        .map(|turn| turn_row(mtm, turn, sheet.turn_label.as_deref(), width));
     let turn_height = turn.as_ref().map_or(0.0, |_| TURN_HEIGHT + SPACING);
 
     // The text column, top to bottom, each part with the gap that follows it.
@@ -249,6 +257,25 @@ pub fn view(
     }
 
     let mut buttons = code_buttons.into_inner();
+    // Quiet top-right close button so every sheet can be dismissed by mouse too.
+    let close = button(
+        mtm,
+        "×",
+        rect(full - PADDING - 18.0, height - PADDING - 18.0, 18.0, 18.0),
+        move || on_action(UiAction::Dismiss),
+    );
+    close.view.setBordered(false);
+    close.view.setFont(Some(&NSFont::systemFontOfSize(14.0)));
+    close
+        .view
+        .setContentTintColor(Some(&NSColor::tertiaryLabelColor()));
+    close
+        .view
+        .setAccessibilityLabel(Some(ns_string!("Close (Esc)")));
+    close.view.setToolTip(Some(ns_string!("Close (Esc)")));
+    content.addSubview(&close.view);
+    buttons.push(close);
+
     let mut bottom = PADDING;
     for row in rows.into_iter().rev() {
         let mut x = full - PADDING;
@@ -271,7 +298,12 @@ pub fn view(
 
 /// Says that the conversation waits for the user: a symbol and words in the
 /// accent color, the symbol breathing while the microphone is open.
-fn turn_row(mtm: MainThreadMarker, turn: Turn, width: f64) -> Retained<NSView> {
+fn turn_row(
+    mtm: MainThreadMarker,
+    turn: Turn,
+    custom_label: Option<&str>,
+    width: f64,
+) -> Retained<NSView> {
     let row = NSView::initWithFrame(NSView::alloc(mtm), rect(0.0, 0.0, width, TURN_HEIGHT));
     let accent = NSColor::systemBlueColor();
     let name = match turn {
@@ -314,7 +346,8 @@ fn turn_row(mtm: MainThreadMarker, turn: Turn, width: f64) -> Retained<NSView> {
     }
     row.addSubview(&image);
 
-    let text = NSTextField::labelWithString(&NSString::from_str(turn.label()), mtm);
+    let label_text = custom_label.unwrap_or_else(|| turn.label());
+    let text = NSTextField::labelWithString(&NSString::from_str(label_text), mtm);
     // SAFETY: reading an immutable AppKit constant.
     let medium = unsafe { objc2_app_kit::NSFontWeightMedium };
     text.setFont(Some(&NSFont::systemFontOfSize_weight(
@@ -347,11 +380,22 @@ fn tallest_body(mtm: MainThreadMarker) -> f64 {
 }
 
 /// A button as wide as its words need.
-fn made_button(mtm: MainThreadMarker, spec: &Button, on_action: fn(UiAction)) -> ActionButton {
+fn made_button(
+    mtm: MainThreadMarker,
+    spec: &Button,
+    accept_state: AcceptState,
+    on_action: fn(UiAction),
+) -> ActionButton {
     let action = spec.action.clone();
+    let is_accept = matches!(spec.action, UiAction::Accept(_));
+    let title = if is_accept && accept_state == AcceptState::KeyReady {
+        format!("{} ↵", spec.label)
+    } else {
+        spec.label.clone()
+    };
     let made = button(
         mtm,
-        &spec.label,
+        &title,
         rect(0.0, 0.0, BUTTON_WIDTH, BUTTON_HEIGHT),
         move || on_action(action.clone()),
     );
@@ -364,8 +408,11 @@ fn made_button(mtm: MainThreadMarker, spec: &Button, on_action: fn(UiAction)) ->
     let width = made.view.frame().size.width.clamp(BUTTON_WIDTH, MAX_BUTTON);
     made.view.setFrameSize(NSSize::new(width, BUTTON_HEIGHT));
     // Only the button that runs something is tinted.
-    if matches!(spec.action, UiAction::Accept(_)) {
+    if is_accept {
         made.view.setBezelColor(Some(&NSColor::systemBlueColor()));
+        if accept_state == AcceptState::Locked {
+            made.view.setEnabled(false);
+        }
     }
     made.view
         .setAccessibilityLabel(Some(&NSString::from_str(&spec.accessibility_label)));

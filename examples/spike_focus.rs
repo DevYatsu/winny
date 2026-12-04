@@ -82,7 +82,7 @@ mod spike {
         let inner = NSView::initWithFrame(NSView::alloc(mtm), frame(0.0, 0.0, 160.0, 72.0));
         inner.addSubview(&test.view);
         let spike = Rc::new(Spike {
-            panel: FloatingPanel::new(mtm),
+            panel: FloatingPanel::new(mtm, winny::macos::panel::Anchor::new()),
             content: glass::background(mtm, &inner, 18.0),
             _button: test,
         });

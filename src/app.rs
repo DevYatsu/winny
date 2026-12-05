@@ -23,11 +23,13 @@ use crate::session::hotkeys::Hotkeys;
 use crate::session::{
     Effect, Input, Reply, SessionController, SessionEvent, SessionId, State, StepId, UserEvent,
 };
+use crate::stats;
 use crate::tools::clipboard::{SystemClipboard, TextClipboard};
 use crate::ui::prompt_window;
 use crate::ui::render::MacRenderer;
 use crate::ui::settings_window::{self, Purpose};
 use crate::ui::speech;
+use crate::ui::stats_window;
 use crate::ui::status_bar::StatusBar;
 use crate::ui::view::{AcceptState, Renderer, UiAction, ViewModel};
 
@@ -81,7 +83,7 @@ pub(crate) fn with_app<R>(read: impl FnOnce(&App) -> R) -> Option<R> {
 }
 
 impl App {
-    fn handle(&mut self, input: Input) {
+    pub(crate) fn handle(&mut self, input: Input) {
         if let Input::Session(
             _,
             SessionEvent::ModelReply(ref reply) | SessionEvent::ModelAnswer(ref reply),
@@ -102,11 +104,35 @@ impl App {
             )
         ) && let Some(asked) = self.asked.take()
         {
-            log!("first response after {} ms", asked.elapsed().as_millis());
+            let ms = asked.elapsed().as_millis() as u64;
+            log!("first response after {ms} ms");
+            stats::record_first_response_ms(ms);
         }
         let before = self.controller.state();
+        let is_typed_submit = matches!(input, Input::User(UserEvent::SubmitText(_)));
+        let is_user_cancel = matches!(input, Input::User(UserEvent::Escape))
+            && matches!(
+                before,
+                State::Thinking | State::AwaitingApproval | State::Executing
+            );
+        let rejected_tool = if before == State::AwaitingApproval
+            && let Input::User(UserEvent::Reject(step_id)) = input
+        {
+            self.controller
+                .current_step()
+                .filter(|step| step.id == step_id)
+                .map(|step| step.request.tool.clone())
+        } else {
+            None
+        };
         for effect in self.controller.handle(input) {
-            self.perform(effect);
+            self.perform(effect, is_typed_submit);
+        }
+        if is_user_cancel {
+            stats::record_cancelled();
+        }
+        if let Some(tool) = rejected_tool {
+            stats::record_tool_rejected(&tool);
         }
         let after = self.controller.state();
         if before != after {
@@ -115,8 +141,12 @@ impl App {
             if after == State::Idle {
                 audio::resume_players();
             }
+            if before == State::Thinking && matches!(after, State::Answer | State::Done) {
+                stats::record_reply_completed();
+            }
             // Replies are private, so only failures are logged.
             if after == State::Error {
+                stats::record_error();
                 log!("{}", self.controller.message());
             }
         }
@@ -217,7 +247,7 @@ impl App {
         }
     }
 
-    fn perform(&mut self, effect: Effect) {
+    fn perform(&mut self, effect: Effect, is_typed_submit: bool) {
         match effect {
             Effect::RegisterEscape => self.hotkeys.claim_escape(true),
             Effect::UnregisterEscape => {
@@ -230,11 +260,18 @@ impl App {
             Effect::PlayChime(chime) => sound::play(chime),
             Effect::DismissAfter(session, seconds) => dismiss_after(session, f64::from(seconds)),
             Effect::OpenSettings => settings_window::open(Purpose::Settings),
+            Effect::OpenStats => stats_window::open(),
             Effect::AskModel(session, transcript) => {
+                if is_typed_submit {
+                    stats::record_typed_session();
+                } else {
+                    stats::record_voice_session();
+                }
                 self.asked = Some(Instant::now());
                 self.brain.ask(session, transcript);
             }
             Effect::FollowUp(session, transcript) => {
+                stats::record_follow_up();
                 self.asked = Some(Instant::now());
                 self.brain.follow_up(session, transcript);
             }
@@ -323,6 +360,7 @@ fn schedule_card_refresh(step: StepId, after: Duration) {
 
 /// Runs winny as an accessory app until the process is terminated.
 pub fn run() {
+    stats::init_clock();
     let mtm = MainThreadMarker::new().expect("run() must be called on the main thread");
     let app = NSApplication::sharedApplication(mtm);
     // `LSUIElement` covers the bundled app. This call also covers `cargo run`.

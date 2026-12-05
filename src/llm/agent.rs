@@ -7,6 +7,7 @@ use std::sync::Mutex;
 use super::{LlmClient, Message, Request, TextSink, ToolSpec};
 use crate::config::settings::OPEN_SETTINGS;
 use crate::session::{Reply, SessionEvent, StepResult};
+use crate::stats::OPEN_STATS;
 use crate::tools::registry::Registry;
 use crate::tools::{Status, untrusted};
 use crate::ui::presentation::{self, Choice, PRESENT};
@@ -29,7 +30,7 @@ run_command, always report the outcome. \
 Disambiguation: open an app → open_app (Mac settings → System Settings); website/search → \
 open_url (full https URL); file/folder → open_path (pass app only if named); winny's own settings \
 (provider, endpoint, model, API key, language, hotkey) → always call open_settings instead of \
-explaining. Media → media_control by default; spotify_control only when Spotify is named. \
+explaining; winny's own stats/usage/metrics → always call open_stats instead of explaining. Media → media_control by default; spotify_control only when Spotify is named. \
 Spoken countdown → set_timer; visible timer app/widget → write_window. Answer web questions \
 inside winny → web_search/fetch_url; open in browser → open_url. Requests to build an app, tool, \
 or widget → write_window (refine with edit_window and keep the conversation open); never use \
@@ -73,6 +74,8 @@ pub struct Conversation {
     context_attached: bool,
     /// Per-conversation random nonce used to delimit untrusted tool outputs and memory.
     boundary: String,
+    /// Active model name for stats attribution; `None` disables stats recording (e.g. in tests).
+    model: Option<String>,
 }
 
 impl Conversation {
@@ -86,7 +89,14 @@ impl Conversation {
             memory: None,
             context_attached: false,
             boundary: untrusted::boundary_token(),
+            model: None,
         }
+    }
+
+    /// Sets the model name so each completed turn is recorded in app stats.
+    pub fn with_model(mut self, model: String) -> Self {
+        self.model = Some(model);
+        self
     }
 
     /// Tells the model the local date and time, such as
@@ -241,6 +251,9 @@ impl Conversation {
                 u.cache_write_tokens
             );
         }
+        if let Some(model) = &self.model {
+            crate::stats::record_model_turn(model, turn.usage);
+        }
         let text = turn
             .text
             .as_deref()
@@ -253,9 +266,11 @@ impl Conversation {
             .iter()
             .cloned()
             .partition(|call| call.name == END_CONVERSATION || call.name == PRESENT);
-        // The settings window takes the keyboard, so the microphone must not
-        // reopen and claim Esc behind it.
-        self.ended |= others.iter().any(|call| call.name == OPEN_SETTINGS);
+        // The settings and stats windows take the keyboard, so the microphone
+        // must not reopen and claim Esc behind them.
+        self.ended |= others
+            .iter()
+            .any(|call| call.name == OPEN_SETTINGS || call.name == OPEN_STATS);
         self.messages.push(Message::Assistant(turn));
         // Every call needs a result before the next request.
         for call in &own {

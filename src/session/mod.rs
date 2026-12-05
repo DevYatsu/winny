@@ -12,6 +12,7 @@ use std::collections::VecDeque;
 
 use crate::config::settings::is_settings_request;
 use crate::listen::chime::Chime;
+use crate::stats::is_stats_request;
 use crate::tools::{Risk, ToolResult};
 use crate::ui::presentation::{self, Choice, Presentation};
 
@@ -162,6 +163,7 @@ pub enum Effect {
     /// Report the display timer after this many seconds.
     DismissAfter(SessionId, u8),
     OpenSettings,
+    OpenStats,
 }
 
 #[derive(Default)]
@@ -434,6 +436,9 @@ impl SessionController {
             // Handled here so that it works before any model is set up.
             fx.push(Effect::OpenSettings);
             self.end(fx);
+        } else if is_stats_request(&text) {
+            fx.push(Effect::OpenStats);
+            self.end(fx);
         } else {
             self.think();
             fx.push(Effect::AskModel(SessionId(self.session.id), text));
@@ -461,11 +466,15 @@ impl SessionController {
         if text.is_empty() {
             return;
         }
-        if is_settings_request(&text) {
+        if is_settings_request(&text) || is_stats_request(&text) {
             if matches!(state, State::Listening | State::FollowUp) {
                 fx.push(Effect::StopListening);
             }
-            fx.push(Effect::OpenSettings);
+            fx.push(if is_settings_request(&text) {
+                Effect::OpenSettings
+            } else {
+                Effect::OpenStats
+            });
             if state != State::Idle {
                 self.end(fx);
             }
@@ -514,6 +523,9 @@ impl SessionController {
         fx.push(Effect::StopListening);
         if is_settings_request(&text) {
             fx.push(Effect::OpenSettings);
+            self.end(fx);
+        } else if is_stats_request(&text) {
+            fx.push(Effect::OpenStats);
             self.end(fx);
         } else {
             self.say(text, fx);

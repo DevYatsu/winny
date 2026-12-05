@@ -11,6 +11,7 @@ use objc2_app_kit::{
 use objc2_foundation::NSString;
 
 use super::settings_window::{self, Purpose};
+use super::stats_window;
 use crate::app;
 use crate::log::log;
 use crate::tools::windows::store::WindowStore;
@@ -104,6 +105,11 @@ define_class!(
         #[unsafe(method(resetOverlayPosition:))]
         fn reset_overlay_position(&self, _sender: &AnyObject) {
             app::on_main(|app| app.reset_overlay_position());
+        }
+
+        #[unsafe(method(openStats:))]
+        fn open_stats(&self, _sender: &AnyObject) {
+            stats_window::open();
         }
 
         #[unsafe(method(openSettings:))]
@@ -281,6 +287,13 @@ fn populate(mtm: MainThreadMarker, menu: &NSMenu, target: &StatusBarDelegate) {
             None,
         ));
     }
+    menu.addItem(&make_item(
+        mtm,
+        "Stats…",
+        Some(sel!(openStats:)),
+        Some(target),
+        None,
+    ));
     menu.addItem(&make_item(
         mtm,
         "Settings…",

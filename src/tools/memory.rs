@@ -70,6 +70,14 @@ pub fn load_for_prompt() -> Option<String> {
     format_for_prompt(&path)
 }
 
+/// Number of saved memory entries, or 0 if none / unreadable.
+pub fn count() -> usize {
+    default_path()
+        .and_then(|path| load_from(&path).ok())
+        .map(|data| data.entries.len())
+        .unwrap_or(0)
+}
+
 fn format_for_prompt(path: &Path) -> Option<String> {
     let data = load_from(path).ok()?;
     if data.entries.is_empty() {

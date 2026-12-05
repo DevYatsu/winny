@@ -562,6 +562,16 @@ fn asking_for_settings_opens_them_without_the_model() {
 }
 
 #[test]
+fn asking_for_stats_opens_them_without_the_model() {
+    let mut c = in_state(State::Listening);
+    session(&mut c, SessionEvent::Transcript("Show my stats.".into()));
+    let effects = session(&mut c, SessionEvent::SilenceAfterSpeech);
+    assert!(effects.contains(&Effect::OpenStats));
+    assert!(!effects.iter().any(|e| matches!(e, Effect::AskModel(..))));
+    assert_eq!(c.state(), State::Idle);
+}
+
+#[test]
 fn model_reply_row() {
     assert_session_row(
         SessionEvent::ModelReply("a".into()),

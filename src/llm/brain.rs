@@ -54,16 +54,21 @@ impl Brain {
     /// without a restart.
     pub fn ask(&mut self, session: SessionId, transcript: String) {
         self.cancel();
-        let client = config_file::load(&Keychain)
-            .and_then(|settings| super::client(settings.config).map_err(|e| e.0));
-        match client {
-            Ok(client) => {
+        let loaded = config_file::load(&Keychain).and_then(|settings| {
+            let model = settings.config.model.clone();
+            super::client(settings.config)
+                .map(|client| (client, model))
+                .map_err(|e| e.0)
+        });
+        match loaded {
+            Ok((client, model)) => {
                 self.live = Some(Live {
                     client,
                     conversation: Arc::new(Mutex::new(
                         Conversation::new(transcript)
                             .at(local_time())
-                            .with_memory(tools::memory::load_for_prompt()),
+                            .with_memory(tools::memory::load_for_prompt())
+                            .with_model(model),
                     )),
                     tools: Arc::new(tools::build()),
                 });
@@ -109,8 +114,11 @@ impl Brain {
         };
         self.spawn(session, async move {
             let reads_untrusted = step.request.reads_untrusted;
+            let tool_name = step.request.tool.clone();
+            let result = tools.execute(&step).await;
+            crate::stats::record_tool_result(&tool_name, result.status);
             SessionEvent::ToolFinished(StepResult {
-                result: tools.execute(&step).await,
+                result,
                 call_id: step.request.call_id,
                 reads_untrusted,
             })

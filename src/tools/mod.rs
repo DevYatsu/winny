@@ -35,6 +35,8 @@ pub mod shortcuts;
 #[cfg(target_os = "macos")]
 pub mod spotify;
 #[cfg(target_os = "macos")]
+pub mod stats;
+#[cfg(target_os = "macos")]
 pub mod timer;
 pub mod untrusted;
 pub mod web;
@@ -168,6 +170,12 @@ pub trait Tool: Send + Sync {
     fn needs_approval(&self, _arguments: &Value) -> bool {
         self.declaration().always_needs_approval
     }
+    /// Whether a successful call completes a one-shot command on its own,
+    /// ending directly with the Done checkmark instead of asking the model
+    /// for a confirmation reply.
+    fn finishes_silently(&self, _arguments: &Value) -> bool {
+        false
+    }
     /// Called only with arguments that match the schema.
     fn preview(&self, arguments: &Value) -> Preview;
     /// Called only with arguments that match the schema. Dropping the future
@@ -195,6 +203,7 @@ pub fn build() -> Registry {
         .with(spotify::SpotifyControl)
         .with(shell::RunCommand)
         .with(settings::OpenSettings)
+        .with(stats::OpenStats)
         .with(computer::OpenApp)
         .with(computer::OpenPath)
         .with(computer::QuitApp)

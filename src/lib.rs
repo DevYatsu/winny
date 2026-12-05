@@ -9,6 +9,7 @@ pub mod config;
 pub mod listen;
 pub mod llm;
 pub mod session;
+pub mod stats;
 pub mod tools;
 pub mod ui;
 

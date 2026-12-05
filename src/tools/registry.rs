@@ -40,7 +40,7 @@ impl Registry {
     /// that cannot run still becomes a request, so that executing it returns
     /// the error to the model.
     pub fn prepare(&self, call: &ToolCall) -> ToolRequest {
-        let (title, input, risk, needs_approval, reads_untrusted) =
+        let (title, input, risk, needs_approval, reads_untrusted, finishes_silently) =
             match self.resolve(&call.name, &call.arguments) {
                 Ok((tool, arguments)) => {
                     let preview = tool.preview(&arguments);
@@ -51,12 +51,14 @@ impl Registry {
                         declaration.risk,
                         tool.needs_approval(&arguments),
                         declaration.reads_untrusted,
+                        tool.finishes_silently(&arguments),
                     )
                 }
                 Err(_) => (
                     format!("Invalid call to {}", call.name),
                     call.arguments.clone(),
                     Risk::Read,
+                    false,
                     false,
                     false,
                 ),
@@ -70,6 +72,7 @@ impl Registry {
             risk,
             needs_approval,
             reads_untrusted,
+            finishes_silently,
         }
     }
 

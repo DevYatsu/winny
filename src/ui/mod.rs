@@ -26,4 +26,6 @@ pub mod sheet;
 #[cfg(target_os = "macos")]
 pub mod speech;
 #[cfg(target_os = "macos")]
+pub mod stats_window;
+#[cfg(target_os = "macos")]
 pub mod status_bar;

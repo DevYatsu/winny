@@ -203,6 +203,15 @@ impl Listener {
         }
     }
 
+    fn heard_audio(&mut self, session: SessionId, step: u8) {
+        if self.wanted != Some(session) {
+            return;
+        }
+        if let Some(active) = &mut self.active {
+            active.endpointer.heard_audio(Instant::now(), step);
+        }
+    }
+
     fn tick(&mut self, session: SessionId) {
         if self.wanted != Some(session) {
             return;
@@ -407,7 +416,10 @@ impl RunningAudio {
                     let buffer = buffer.as_ref();
                     sink.appendAudioPCMBuffer(buffer);
                     let step = level::step(level::rms(first_channel(buffer)));
-                    app::post(Input::Session(session, SessionEvent::AudioLevel(step)));
+                    app::on_main(move |app| {
+                        app.listener.heard_audio(session, step);
+                        app.handle(Input::Session(session, SessionEvent::AudioLevel(step)));
+                    });
                 },
             );
             input.installTapOnBus_bufferSize_format_block(

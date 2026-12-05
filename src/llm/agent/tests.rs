@@ -261,6 +261,13 @@ fn opening_the_settings_ends_the_conversation() {
 }
 
 #[test]
+fn opening_the_stats_ends_the_conversation() {
+    let (tools, _) = setup();
+    let model = model(vec![calls(crate::stats::OPEN_STATS, "{}"), says("")]);
+    assert_eq!(run(&model, &tools).state(), State::Done);
+}
+
+#[test]
 fn time_and_memory_stay_out_of_static_system_prompt() {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()

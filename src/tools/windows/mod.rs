@@ -78,6 +78,85 @@ pub struct WindowInfo {
     pub resizable: bool,
 }
 
+/// Command sent from the main winny process to a per-app host process.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HostAction {
+    Show,
+    Focus,
+    Reload,
+    Hide,
+    Quit,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostCommand {
+    pub seq: u64,
+    pub action: HostAction,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+}
+
+/// Bundle identifier for a created app's lightweight `.app` host wrapper.
+pub fn bundle_id(id: &str) -> String {
+    format!("com.winny.window.{id}")
+}
+
+/// Generates the `Info.plist` for a created app's `.app` bundle so macOS gives
+/// it its own Dock icon and displays its title in the Dock and Cmd+Tab.
+pub fn info_plist(id: &str, title: &str) -> String {
+    let display = if title.trim().is_empty() {
+        id
+    } else {
+        title.trim()
+    };
+    let name = escape_xml(display);
+    let bid = escape_xml(&bundle_id(id));
+    let wid = escape_xml(id);
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleName</key>
+    <string>{name}</string>
+    <key>CFBundleDisplayName</key>
+    <string>{name}</string>
+    <key>CFBundleIdentifier</key>
+    <string>{bid}</string>
+    <key>CFBundleExecutable</key>
+    <string>winny-app</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleVersion</key>
+    <string>1</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>WinnyWindowId</key>
+    <string>{wid}</string>
+</dict>
+</plist>
+"#
+    )
+}
+
+fn escape_xml(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 /// Checks a window name. It becomes a folder name, so only lowercase
 /// letters, digits and dashes are allowed.
 pub fn check_id(id: &str) -> Result<(), String> {
@@ -165,7 +244,8 @@ fn strip_doctype(page: &str) -> &str {
     trimmed.find('>').map_or(page, |end| &trimmed[end + 1..])
 }
 
-/// The script that gives the page its saved data and a way to save more.
+/// The script that gives the page its saved data, a way to save more,
+/// on-the-fly Dock icon rendering, and default window dragging on non-interactive areas.
 /// The data is a JSON value inside a script, never inside the page's HTML,
 /// so no stored text can break out of it.
 pub fn bridge(data: Option<&str>) -> String {
@@ -173,9 +253,139 @@ pub fn bridge(data: Option<&str>) -> String {
         .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
         .unwrap_or(serde_json::Value::Null);
     format!(
-        "window.winny = Object.freeze({{ data: {data}, \
-         save(value) {{ window.webkit.messageHandlers.winny.postMessage(JSON.stringify(value)); }}, \
-         close() {{ window.webkit.messageHandlers.winnyClose.postMessage(null); }} }});"
+        "(() => {{\
+           const postIcon = (canvas) => {{\
+             try {{\
+               const png = canvas.toDataURL('image/png');\
+               const prefix = 'data:image/png;base64,';\
+               if (png.startsWith(prefix)) {{\
+                 window.webkit.messageHandlers.winnyIcon.postMessage(png.slice(prefix.length));\
+               }}\
+             }} catch (_) {{}}\
+           }};\
+           const clipSquircle = (ctx, x, y, w, h, r) => {{\
+             ctx.beginPath();\
+             ctx.moveTo(x + r, y);\
+             ctx.arcTo(x + w, y, x + w, y + h, r);\
+             ctx.arcTo(x + w, y + h, x, y + h, r);\
+             ctx.arcTo(x, y + h, x, y, r);\
+             ctx.arcTo(x, y, x + w, y, r);\
+             ctx.closePath();\
+             ctx.clip();\
+           }};\
+           const renderFallbackIcon = () => {{\
+             const c = document.createElement('canvas');\
+             c.width = 512; c.height = 512;\
+             const ctx = c.getContext('2d');\
+             if (!ctx) return;\
+             const pad = 44, size = 424, rad = 96;\
+             ctx.save();\
+             clipSquircle(ctx, pad, pad, size, size, rad);\
+             const bodyStyle = document.body ? getComputedStyle(document.body) : null;\
+             const bg = bodyStyle && bodyStyle.backgroundColor && bodyStyle.backgroundColor !== 'rgba(0, 0, 0, 0)'\
+               ? bodyStyle.backgroundColor : '#1c1c1e';\
+             const fg = bodyStyle && bodyStyle.color ? bodyStyle.color : '#ffffff';\
+             ctx.fillStyle = bg;\
+             ctx.fillRect(pad, pad, size, size);\
+             const g = ctx.createLinearGradient(0, pad, 0, pad + size);\
+             g.addColorStop(0, 'rgba(255,255,255,0.16)');\
+             g.addColorStop(1, 'rgba(0,0,0,0.18)');\
+             ctx.fillStyle = g;\
+             ctx.fillRect(pad, pad, size, size);\
+             const title = (document.title || 'A').trim();\
+             const glyphs = Array.from(title);\
+             const label = glyphs.length ? glyphs[0].toUpperCase() : 'A';\
+             ctx.fillStyle = fg;\
+             ctx.font = '600 220px -apple-system, system-ui, sans-serif';\
+             ctx.textAlign = 'center';\
+             ctx.textBaseline = 'middle';\
+             ctx.fillText(label, 256, 268);\
+             ctx.restore();\
+             postIcon(c);\
+           }};\
+           const renderIconSource = (src) => {{\
+             if (typeof src !== 'string' || !src.trim()) {{ renderFallbackIcon(); return; }}\
+             let href = src.trim();\
+             if (href.startsWith('<svg')) {{\
+               href = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(href);\
+             }}\
+             if (!href.startsWith('data:image/')) {{ renderFallbackIcon(); return; }}\
+             const img = new Image();\
+             img.onload = () => {{\
+               const c = document.createElement('canvas');\
+               c.width = 512; c.height = 512;\
+               const ctx = c.getContext('2d');\
+               if (!ctx) return;\
+               const pad = 44, size = 424, rad = 96;\
+               ctx.save();\
+               clipSquircle(ctx, pad, pad, size, size, rad);\
+               ctx.drawImage(img, pad, pad, size, size);\
+               ctx.restore();\
+               postIcon(c);\
+             }};\
+             img.onerror = renderFallbackIcon;\
+             img.src = href;\
+           }};\
+           let lastHref = null;\
+           const syncIcon = () => {{\
+             const link = document.querySelector('link[rel~=\"icon\"]');\
+             const href = link ? (link.getAttribute('href') || '') : '';\
+             if (href === lastHref) return;\
+             lastHref = href;\
+             if (href) renderIconSource(href); else renderFallbackIcon();\
+           }};\
+           window.winny = Object.freeze({{ data: {data}, \
+             save(value) {{ window.webkit.messageHandlers.winny.postMessage(JSON.stringify(value)); }}, \
+             close() {{ window.webkit.messageHandlers.winnyClose.postMessage(null); }}, \
+             setIcon(src) {{ lastHref = '__custom__'; renderIconSource(src); }} }});\
+           const startIconSync = () => {{\
+             syncIcon();\
+             if (document.head) {{\
+               new MutationObserver(syncIcon).observe(document.head, {{ childList: true, subtree: true, attributes: true, attributeFilter: ['href', 'rel'] }});\
+             }}\
+           }};\
+           if (document.readyState === 'loading') {{\
+             document.addEventListener('DOMContentLoaded', startIconSync, {{ once: true }});\
+           }} else {{\
+             startIconSync();\
+           }}\
+           const INTERACTIVE = 'button,a,input,textarea,select,option,label,summary,canvas,video,audio,\
+             [contenteditable],[role=button],[role=slider],[role=textbox],[role=checkbox],[role=radio],\
+             [role=switch],[role=tab],[role=menuitem],[draggable=true],[data-no-drag]';\
+           const BLOCKED_CURSORS = new Set(['pointer','text','grab','grabbing','move','ew-resize',\
+             'ns-resize','nesw-resize','nwse-resize','col-resize','row-resize','all-scroll','crosshair']);\
+           const canDrag = (target) => {{\
+             let el = target instanceof Element ? target : target && target.parentElement;\
+             while (el) {{\
+               if (el.matches(INTERACTIVE) || typeof el.onclick === 'function') return false;\
+               const style = getComputedStyle(el);\
+               const region = style.getPropertyValue('-webkit-app-region').trim();\
+               if (region === 'no-drag') return false;\
+               if (region === 'drag' || el.hasAttribute('data-winny-drag')) return true;\
+               if (BLOCKED_CURSORS.has(style.cursor)) return false;\
+               el = el.parentElement;\
+             }}\
+             return true;\
+           }};\
+           let origin = null;\
+           document.addEventListener('mousedown', (e) => {{\
+             if (e.button !== 0 || e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;\
+             if (!canDrag(e.target)) return;\
+             origin = {{ x: e.screenX, y: e.screenY }};\
+           }}, false);\
+           document.addEventListener('mousemove', (e) => {{\
+             if (!origin) return;\
+             if ((e.buttons & 1) === 0) {{ origin = null; return; }}\
+             if (Math.hypot(e.screenX - origin.x, e.screenY - origin.y) < 3) return;\
+             origin = null;\
+             const sel = window.getSelection();\
+             if (sel) sel.removeAllRanges();\
+             window.webkit.messageHandlers.winnyDrag.postMessage(null);\
+           }}, false);\
+           const reset = () => {{ origin = null; }};\
+           document.addEventListener('mouseup', reset, false);\
+           window.addEventListener('blur', reset, false);\
+         }})();"
     )
 }
 
@@ -251,10 +461,21 @@ mod tests {
     fn stored_data_cannot_escape_the_bridge() {
         let script = bridge(Some(r#"{"note":"</script><script>alert(1)"}"#));
         assert!(script.contains(r#""note":"</script><script>alert(1)""#));
+        assert!(script.contains("winnyDrag"));
+        assert!(script.contains("winnyIcon"));
+        assert!(script.contains("setIcon"));
         assert!(bridge(Some("not json")).contains("data: null"));
         assert!(check_data(r#"{"a":1}"#).is_ok());
         assert!(check_data("{").is_err());
         assert!(check_data(&format!("\"{}\"", "x".repeat(MAX_DATA))).is_err());
+    }
+
+    #[test]
+    fn info_plist_escapes_title_and_sets_window_id() {
+        let plist = info_plist("pomodoro-timer", "Tom & <Jerry>");
+        assert!(plist.contains("<string>Tom &amp; &lt;Jerry&gt;</string>"));
+        assert!(plist.contains("<string>com.winny.window.pomodoro-timer</string>"));
+        assert!(plist.contains("<string>pomodoro-timer</string>"));
     }
 
     #[test]

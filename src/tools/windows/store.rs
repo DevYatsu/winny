@@ -4,14 +4,21 @@
 
 use std::fs;
 use std::io::{ErrorKind, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{OpenOptionsExt, symlink};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use super::{self as windows, WindowInfo};
+use super::{self as windows, HostAction, HostCommand, WindowInfo};
 
 const PAGE: &str = "page.html";
 const INFO: &str = "window.json";
 const DATA: &str = "data.json";
+const CONTROL: &str = "control.json";
+const BUNDLE_DIR: &str = "App.app";
+const BUNDLE_EXEC: &str = "winny-app";
+
+static NEXT_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Debug)]
 pub struct WindowStore {
@@ -115,6 +122,62 @@ impl WindowStore {
             _ => Ok(()),
         }
     }
+
+    /// Creates or updates the lightweight `.app` bundle for `id` so macOS gives
+    /// this app its own Dock icon and title, returning the executable path.
+    pub fn ensure_bundle(
+        &self,
+        id: &str,
+        title: &str,
+        executable: &Path,
+    ) -> Result<PathBuf, String> {
+        let folder = self.folder(id)?;
+        let contents = folder.join(BUNDLE_DIR).join("Contents");
+        let macos = contents.join("MacOS");
+        fs::create_dir_all(&macos).map_err(|e| e.to_string())?;
+        write(&contents.join("Info.plist"), &windows::info_plist(id, title))?;
+        let link = macos.join(BUNDLE_EXEC);
+        let needs_link = fs::read_link(&link).ok().as_deref() != Some(executable);
+        if needs_link {
+            let _ = fs::remove_file(&link);
+            symlink(executable, &link).map_err(|e| format!("cannot link {}: {e}", link.display()))?;
+        }
+        Ok(link)
+    }
+
+    /// Writes a monotonic command for the per-app host process to pick up.
+    pub fn send_command(
+        &self,
+        id: &str,
+        action: HostAction,
+        size: Option<(u32, u32)>,
+    ) -> Result<(), String> {
+        let folder = self.folder(id)?;
+        fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(1, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX));
+        let prev = NEXT_SEQ.fetch_max(now, Ordering::Relaxed);
+        let seq = if now > prev {
+            now
+        } else {
+            NEXT_SEQ.fetch_add(1, Ordering::Relaxed) + 1
+        };
+        let cmd = HostCommand {
+            seq,
+            action,
+            width: size.map(|(w, _)| w),
+            height: size.map(|(_, h)| h),
+        };
+        let text = serde_json::to_string(&cmd).map_err(|e| e.to_string())?;
+        write(&folder.join(CONTROL), &text)
+    }
+
+    /// Reads the latest command written for the per-app host process.
+    pub fn read_command(&self, id: &str) -> Option<HostCommand> {
+        let text = fs::read_to_string(self.folder(id).ok()?.join(CONTROL)).ok()?;
+        serde_json::from_str(&text).ok()
+    }
 }
 
 fn read(path: &Path) -> Result<String, String> {
@@ -189,5 +252,35 @@ mod tests {
         store.save_page("notes", "x").unwrap();
         assert!(store.save_data("notes", "{").is_err());
         assert_eq!(store.data("notes"), None);
+    }
+
+    #[test]
+    fn bundle_and_host_commands_round_trip() {
+        let store = scratch("bundle");
+        let exe = std::env::current_exe().unwrap();
+        let link = store.ensure_bundle("timer", "Focus Timer", &exe).unwrap();
+        assert_eq!(fs::read_link(&link).unwrap(), exe);
+        let plist = fs::read_to_string(
+            link.parent()
+                .unwrap()
+                .parent()
+                .unwrap()
+                .join("Info.plist"),
+        )
+        .unwrap();
+        assert!(plist.contains("<string>Focus Timer</string>"));
+        assert!(plist.contains("<string>com.winny.window.timer</string>"));
+
+        store
+            .send_command("timer", HostAction::Show, Some((400, 300)))
+            .unwrap();
+        let first = store.read_command("timer").unwrap();
+        assert_eq!(first.action, HostAction::Show);
+        assert_eq!((first.width, first.height), (Some(400), Some(300)));
+
+        store.send_command("timer", HostAction::Hide, None).unwrap();
+        let second = store.read_command("timer").unwrap();
+        assert_eq!(second.action, HostAction::Hide);
+        assert!(second.seq > first.seq);
     }
 }

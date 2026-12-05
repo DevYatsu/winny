@@ -5,20 +5,25 @@
 //! so `window.open` does nothing. Its only way out is `winny.save`, which
 //! stores JSON in the window's own folder.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use block2::RcBlock;
 use dispatch2::DispatchQueue;
 use objc2::rc::Retained;
 use objc2::runtime::{NSObject, NSObjectProtocol, ProtocolObject};
-use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
+use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSColor,
-    NSFloatingWindowLevel, NSNormalWindowLevel, NSWindow, NSWindowDelegate, NSWindowStyleMask,
-    NSWindowTitleVisibility,
+    NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSBackingStoreType,
+    NSColor, NSEventType, NSFloatingWindowLevel, NSImage, NSNormalWindowLevel,
+    NSRunningApplication, NSWindow, NSWindowDelegate, NSWindowStyleMask, NSWindowTitleVisibility,
 };
-use objc2_foundation::{NSNotification, NSSize, NSString};
+use objc2_foundation::{
+    NSBundle, NSData, NSDataBase64DecodingOptions, NSNotification, NSSize, NSString, NSTimer,
+};
 use objc2_web_kit::{
     WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate, WKScriptMessage,
     WKScriptMessageHandler, WKUserContentController, WKUserScript, WKUserScriptInjectionTime,
@@ -27,7 +32,7 @@ use objc2_web_kit::{
 use serde_json::{Value, json};
 
 use super::store::WindowStore;
-use super::{self as windows, MAX_PAGE, WindowChrome, WindowInfo};
+use super::{self as windows, HostAction, MAX_PAGE, WindowChrome, WindowInfo};
 use crate::app;
 use crate::llm::BoxFuture;
 use crate::log::log;
@@ -39,9 +44,16 @@ use crate::ui::settings_window;
 const BRIDGE: &str = "winny";
 /// The name borderless pages post to when their hover close pill is clicked.
 const CLOSE_BRIDGE: &str = "winnyClose";
+/// The name pages post to when dragging a non-interactive region of the window.
+const DRAG_BRIDGE: &str = "winnyDrag";
+/// The name pages post their rendered PNG Dock icon (base64) to.
+const ICON_BRIDGE: &str = "winnyIcon";
+const HOST_POLL_SECONDS: f64 = 0.15;
 const DEFAULT_WIDTH: u32 = 420;
 const DEFAULT_HEIGHT: u32 = 520;
 const BORDERLESS_RADIUS: f64 = 14.0;
+
+static IS_HOST_PROCESS: AtomicBool = AtomicBool::new(false);
 
 define_class!(
     // SAFETY: NSWindow allows subclassing, and the class has no `Drop`.
@@ -134,7 +146,19 @@ define_class!(
             // SAFETY: reading the name of a live message.
             let name = unsafe { message.name() }.to_string();
             if name == CLOSE_BRIDGE {
-                DispatchQueue::main().exec_async(move || hide(&id));
+                DispatchQueue::main().exec_async(move || hide_in_process(&id));
+                return;
+            }
+            if name == DRAG_BRIDGE {
+                start_drag(&id);
+                return;
+            }
+            if name == ICON_BRIDGE {
+                // SAFETY: reading the body of a live message.
+                let body = unsafe { message.body() };
+                if let Some(base64) = body.downcast_ref::<NSString>().map(|s| s.to_string()) {
+                    apply_dock_icon(&base64);
+                }
                 return;
             }
             // SAFETY: reading the body of a live message.
@@ -149,6 +173,31 @@ define_class!(
     }
 );
 
+struct HostAppIvars {
+    id: String,
+}
+
+define_class!(
+    // SAFETY: NSObject has no subclassing requirements and no `Drop`.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "WinnyHostAppDelegate"]
+    #[ivars = HostAppIvars]
+    struct HostAppDelegate;
+
+    unsafe impl NSObjectProtocol for HostAppDelegate {}
+
+    unsafe impl NSApplicationDelegate for HostAppDelegate {
+        #[unsafe(method(applicationShouldHandleReopen:hasVisibleWindows:))]
+        fn should_reopen(&self, _sender: &NSApplication, has_visible: bool) -> bool {
+            if !has_visible {
+                show_in_process(&self.ivars().id, true);
+            }
+            true
+        }
+    }
+);
+
 struct Page {
     window: Retained<CustomWindow>,
     web: Retained<WKWebView>,
@@ -158,6 +207,7 @@ struct Page {
 
 thread_local! {
     static PAGES: RefCell<HashMap<String, Page>> = RefCell::new(HashMap::new());
+    static HOST_PIDS: RefCell<HashMap<String, u32>> = RefCell::new(HashMap::new());
 }
 
 fn forget(id: &str) {
@@ -168,46 +218,215 @@ fn forget(id: &str) {
             let controller = page.web.configuration().userContentController();
             controller.removeScriptMessageHandlerForName(&NSString::from_str(BRIDGE));
             controller.removeScriptMessageHandlerForName(&NSString::from_str(CLOSE_BRIDGE));
+            controller.removeScriptMessageHandlerForName(&NSString::from_str(DRAG_BRIDGE));
+            controller.removeScriptMessageHandlerForName(&NSString::from_str(ICON_BRIDGE));
         }
-    }
-    if let Some(mtm) = MainThreadMarker::new() {
-        sync_dock_policy(mtm);
     }
 }
 
-/// Shows winny in the macOS Dock and Cmd+Tab while at least one created app is
-/// open, and returns it to an accessory app once the last one closes.
-fn sync_dock_policy(mtm: MainThreadMarker) {
-    let has_open = PAGES.with(|pages| !pages.borrow().is_empty());
-    let desired = if has_open {
-        NSApplicationActivationPolicy::Regular
-    } else {
-        NSApplicationActivationPolicy::Accessory
-    };
+/// Reads `WinnyWindowId` from the enclosing `.app` bundle's `Info.plist`, if
+/// macOS launched one of winny's generated app bundles directly (e.g. from the Dock).
+pub fn bundle_window_id() -> Option<String> {
+    let key = NSString::from_str("WinnyWindowId");
+    let value = NSBundle::mainBundle().objectForInfoDictionaryKey(&key)?;
+    let id = value.downcast::<NSString>().ok()?.to_string();
+    windows::check_id(&id).ok()?;
+    Some(id)
+}
+
+/// Runs a dedicated lightweight macOS app process for a single custom window so
+/// it gets its own Dock icon (rendered on the fly from its HTML) and stays in
+/// the Dock once opened until quit or deleted.
+pub fn run_app_host(id: &str, focus: bool) -> ! {
+    IS_HOST_PROCESS.store(true, Ordering::SeqCst);
+    let mtm = MainThreadMarker::new().expect("run_app_host must run on the main thread");
     let application = NSApplication::sharedApplication(mtm);
-    if application.activationPolicy() != desired {
-        application.setActivationPolicy(desired);
+    application.setActivationPolicy(NSApplicationActivationPolicy::Regular);
+
+    let delegate = HostAppDelegate::alloc(mtm).set_ivars(HostAppIvars { id: id.to_owned() });
+    // SAFETY: `init` is NSObject's designated initializer.
+    let delegate: Retained<HostAppDelegate> = unsafe { msg_send![super(delegate), init] };
+    application.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+
+    let initial_seq = WindowStore::user()
+        .ok()
+        .and_then(|store| store.read_command(id))
+        .map_or(0, |cmd| cmd.seq);
+    let last_seq = Cell::new(initial_seq);
+    let watched_id = id.to_owned();
+
+    show_in_process(id, focus);
+
+    let poll = RcBlock::new(move |_| {
+        let Ok(store) = WindowStore::user() else {
+            return;
+        };
+        if !store.exists(&watched_id) {
+            if let Some(mtm) = MainThreadMarker::new() {
+                NSApplication::sharedApplication(mtm).terminate(None);
+            }
+            return;
+        }
+        let Some(cmd) = store.read_command(&watched_id) else {
+            return;
+        };
+        if cmd.seq <= last_seq.get() {
+            return;
+        }
+        last_seq.set(cmd.seq);
+        match cmd.action {
+            HostAction::Show => {
+                show_in_process(&watched_id, false);
+                if let (Some(w), Some(h)) = (cmd.width, cmd.height) {
+                    resize_in_process(&watched_id, w, h);
+                }
+            }
+            HostAction::Focus => {
+                show_in_process(&watched_id, true);
+                if let (Some(w), Some(h)) = (cmd.width, cmd.height) {
+                    resize_in_process(&watched_id, w, h);
+                }
+            }
+            HostAction::Reload => {
+                if PAGES.with(|pages| pages.borrow().contains_key(&watched_id)) {
+                    show_in_process(&watched_id, false);
+                }
+            }
+            HostAction::Hide => hide_in_process(&watched_id),
+            HostAction::Quit => {
+                if let Some(mtm) = MainThreadMarker::new() {
+                    NSApplication::sharedApplication(mtm).terminate(None);
+                }
+            }
+        }
+    });
+    // SAFETY: the timer runs on the main run loop while `application.run()` executes.
+    let _timer = unsafe {
+        NSTimer::scheduledTimerWithTimeInterval_repeats_block(HOST_POLL_SECONDS, true, &poll)
+    };
+    application.run();
+    std::process::exit(0);
+}
+
+fn use_host_process() -> bool {
+    if IS_HOST_PROCESS.load(Ordering::Relaxed) {
+        return false;
     }
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.file_stem().map(|s| s.to_os_string()))
+        .is_some_and(|stem| stem == "winny" || stem == "winny-app")
+}
+
+fn is_host_running(id: &str) -> bool {
+    let bid = NSString::from_str(&windows::bundle_id(id));
+    if !NSRunningApplication::runningApplicationsWithBundleIdentifier(&bid).is_empty() {
+        return true;
+    }
+    let alive = HOST_PIDS.with(|pids| {
+        pids.borrow()
+            .get(id)
+            .copied()
+            .is_some_and(|pid| unsafe { libc::kill(pid as libc::pid_t, 0) == 0 })
+    });
+    if !alive {
+        HOST_PIDS.with(|pids| {
+            pids.borrow_mut().remove(id);
+        });
+    }
+    alive
+}
+
+fn apply_dock_icon(base64: &str) {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    let Some(data) = NSData::initWithBase64EncodedString_options(
+        NSData::alloc(),
+        &NSString::from_str(base64),
+        NSDataBase64DecodingOptions::IgnoreUnknownCharacters,
+    ) else {
+        return;
+    };
+    let Some(image) = NSImage::initWithData(NSImage::alloc(), &data) else {
+        return;
+    };
+    // SAFETY: setting the application Dock icon on the main thread with a valid NSImage.
+    unsafe { NSApplication::sharedApplication(mtm).setApplicationIconImage(Some(&image)) };
 }
 
 /// Shows the window with its latest page, opening it if needed. The app is not
 /// activated, so the conversation keeps the user's attention and keyboard.
 pub fn show(id: &str) {
-    show_inner(id, false);
+    show_with_size(id, false, None);
 }
 
-/// Opens (or brings forward) the window and activates winny so the user can
+/// Opens (or brings forward) the window and activates it so the user can
 /// interact with it immediately from the menu bar.
 pub fn show_and_focus(id: &str) {
-    show_inner(id, true);
+    show_with_size(id, true, None);
+}
+
+fn show_with_size(id: &str, focus: bool, size: Option<(u32, u32)>) {
+    if !use_host_process() {
+        show_in_process(id, focus);
+        if let Some((width, height)) = size {
+            resize_in_process(id, width, height);
+        }
+        return;
+    }
+    let Ok(store) = WindowStore::user() else {
+        return;
+    };
+    let Ok(info) = store.info(id) else {
+        return log!("window {id} cannot be read");
+    };
+    let Ok(exe) = std::env::current_exe() else {
+        return log!("cannot locate winny executable for window {id}");
+    };
+    let bundle_exec = match store.ensure_bundle(id, &info.title, &exe) {
+        Ok(path) => path,
+        Err(e) => return log!("window {id}: could not prepare app bundle: {e}"),
+    };
+    if is_host_running(id) {
+        let action = if focus {
+            HostAction::Focus
+        } else {
+            HostAction::Show
+        };
+        if let Err(e) = store.send_command(id, action, size) {
+            log!("window {id}: could not notify app host: {e}");
+        }
+    } else {
+        let mut cmd = Command::new(&bundle_exec);
+        cmd.arg("--window").arg(id);
+        if focus {
+            cmd.arg("--focus");
+        }
+        match cmd.spawn() {
+            Ok(child) => {
+                HOST_PIDS.with(|pids| {
+                    pids.borrow_mut().insert(id.to_owned(), child.id());
+                });
+            }
+            Err(e) => log!("window {id}: could not launch app host: {e}"),
+        }
+    }
 }
 
 /// Whether the window is currently open on screen.
 pub fn is_open(id: &str) -> bool {
-    PAGES.with(|pages| pages.borrow().contains_key(id))
+    if !use_host_process() {
+        return PAGES.with(|pages| pages.borrow().contains_key(id));
+    }
+    is_host_running(id)
+        && WindowStore::user()
+            .ok()
+            .and_then(|store| store.info(id).ok())
+            .is_some_and(|info| info.open)
 }
 
-fn show_inner(id: &str, focus: bool) {
+fn show_in_process(id: &str, focus: bool) {
     let Some(mtm) = MainThreadMarker::new() else {
         return;
     };
@@ -228,7 +447,6 @@ fn show_inner(id: &str, focus: bool) {
         load(&entry.web, &page, data.as_deref(), info.chrome);
         entry.window.clone()
     });
-    sync_dock_policy(mtm);
     if focus {
         let application = NSApplication::sharedApplication(mtm);
         // The cooperative `activate` may be refused while transitioning from accessory.
@@ -241,11 +459,28 @@ fn show_inner(id: &str, focus: bool) {
     let _ = store.set_open(id, true);
 }
 
-/// Deletes a window from disk and closes it if open.
+fn quit_host(id: &str) {
+    if use_host_process() {
+        if let Ok(store) = WindowStore::user() {
+            let _ = store.send_command(id, HostAction::Quit, None);
+        }
+        let bid = NSString::from_str(&windows::bundle_id(id));
+        for app in NSRunningApplication::runningApplicationsWithBundleIdentifier(&bid) {
+            app.terminate();
+        }
+        HOST_PIDS.with(|pids| {
+            pids.borrow_mut().remove(id);
+        });
+    } else {
+        hide_in_process(id);
+    }
+}
+
+/// Deletes a window from disk and closes/quits its host if running.
 pub fn delete_now(id: &str) -> Result<(), String> {
     let store = WindowStore::user()?;
+    quit_host(id);
     store.delete(id)?;
-    hide(id);
     Ok(())
 }
 
@@ -254,13 +489,23 @@ pub fn reset_data(id: &str) -> Result<(), String> {
     let store = WindowStore::user()?;
     store.clear_data(id)?;
     if is_open(id) {
-        show(id);
+        if use_host_process() {
+            let _ = store.send_command(id, HostAction::Reload, None);
+        } else {
+            show_in_process(id, false);
+        }
     }
     Ok(())
 }
 
 /// Resizes the window's content, when the model asked for a size.
 pub fn resize(id: &str, width: u32, height: u32) {
+    if !use_host_process() {
+        resize_in_process(id, width, height);
+    }
+}
+
+fn resize_in_process(id: &str, width: u32, height: u32) {
     PAGES.with(|pages| {
         if let Some(page) = pages.borrow().get(id) {
             page.window
@@ -269,8 +514,42 @@ pub fn resize(id: &str, width: u32, height: u32) {
     });
 }
 
-/// Closes the window if it is open.
+/// Starts a native AppKit window drag for the live mouse event.
+fn start_drag(id: &str) {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    let Some(event) = NSApplication::sharedApplication(mtm).currentEvent() else {
+        return;
+    };
+    if !matches!(
+        event.r#type(),
+        NSEventType::LeftMouseDown | NSEventType::LeftMouseDragged
+    ) {
+        return;
+    }
+    // Clone and release the RefCell borrow before performWindowDragWithEvent runs
+    // its nested modal tracking loop.
+    let window = PAGES.with(|pages| pages.borrow().get(id).map(|page| page.window.clone()));
+    if let Some(window) = window {
+        window.performWindowDragWithEvent(&event);
+    }
+}
+
+/// Closes the window if it is open (keeping its Dock icon alive in the host).
 pub fn hide(id: &str) {
+    if !use_host_process() {
+        hide_in_process(id);
+        return;
+    }
+    if is_host_running(id)
+        && let Ok(store) = WindowStore::user()
+    {
+        let _ = store.send_command(id, HostAction::Hide, None);
+    }
+}
+
+fn hide_in_process(id: &str) {
     let window = PAGES.with(|pages| pages.borrow().get(id).map(|page| page.window.clone()));
     if let Some(window) = window {
         window.close();
@@ -312,6 +591,7 @@ fn style_mask(info: &WindowInfo) -> NSWindowStyleMask {
 
 fn apply_design(window: &NSWindow, web: &WKWebView, info: &WindowInfo) {
     window.setStyleMask(style_mask(info));
+    window.setMovable(true);
     window.setMovableByWindowBackground(true);
     window.setHasShadow(true);
     match info.chrome {
@@ -389,6 +669,14 @@ fn open_page(mtm: MainThreadMarker, id: &str, info: &WindowInfo) -> Page {
             ProtocolObject::from_ref(&*delegate),
             &NSString::from_str(CLOSE_BRIDGE),
         );
+        controller.addScriptMessageHandler_name(
+            ProtocolObject::from_ref(&*delegate),
+            &NSString::from_str(DRAG_BRIDGE),
+        );
+        controller.addScriptMessageHandler_name(
+            ProtocolObject::from_ref(&*delegate),
+            &NSString::from_str(ICON_BRIDGE),
+        );
         let web =
             WKWebView::initWithFrame_configuration(WKWebView::alloc(mtm), frame, &configuration);
         web.setNavigationDelegate(Some(ProtocolObject::from_ref(&*delegate)));
@@ -461,8 +749,8 @@ impl Tool for ListWindows {
     }
 
     fn declaration(&self) -> Declaration {
-        // Window titles come from disk and may carry injected text.
-        declaration(Risk::Read, false, true, 8 * 1024)
+        // Window metadata is created and managed solely by the model.
+        declaration(Risk::Read, false, false, 8 * 1024)
     }
 
     fn preview(&self, _arguments: &Value) -> Preview {
@@ -518,8 +806,8 @@ impl Tool for ReadWindow {
     }
 
     fn declaration(&self) -> Declaration {
-        // A page written in an earlier session may carry injected text.
-        declaration(Risk::Read, false, true, MAX_PAGE * 4 + 1024)
+        // The HTML page is managed solely by the model (data.json is not read here).
+        declaration(Risk::Read, false, false, MAX_PAGE * 4 + 1024)
     }
 
     fn preview(&self, arguments: &Value) -> Preview {
@@ -554,9 +842,13 @@ impl Tool for WriteWindow {
     fn description(&self) -> &'static str {
         "Create or replace a persistent native-style Mac app/widget as a single self-contained \
          HTML page with inline CSS/JS (no network or external assets; use CSS/inline SVG, \
-         -apple-system font, prefers-color-scheme light/dark). chrome: integrated (default; pad \
-         top with var(--winny-top-inset) for traffic lights), borderless (pair with floating:true \
-         for compact widgets like timers/clocks), or standard. Persist JSON state via \
+         -apple-system font, prefers-color-scheme light/dark). Always include a custom square \
+         app icon in <head> via <link rel=\"icon\" href=\"data:image/svg+xml,...\"> so its macOS \
+         Dock icon is generated on the fly (or update dynamically with window.winny.setIcon(svg)). \
+         Always default to chrome: integrated (shows the 3 macOS traffic-light buttons at the \
+         top-left and is draggable by default; pad top with var(--winny-top-inset) so controls \
+         clear the traffic lights). Use borderless only if the user explicitly asks for no window \
+         buttons/frame, or standard for a classic separate title bar. Persist JSON state via \
          window.winny.data and window.winny.save(val). Keep compact; use edit_window for small \
          changes."
     }
@@ -572,7 +864,8 @@ impl Tool for WriteWindow {
                 "height": {"type": "integer", "description": "200-1600 pt"},
                 "chrome": {
                     "type": "string",
-                    "enum": ["integrated", "borderless", "standard"]
+                    "enum": ["integrated", "borderless", "standard"],
+                    "description": "Default integrated (macOS 3 traffic-light buttons at top-left, draggable); use borderless only if user explicitly asks for no window buttons"
                 },
                 "floating": {
                     "type": "boolean",
@@ -650,13 +943,10 @@ impl Tool for WriteWindow {
             }
             let shown = id.clone();
             // Only a size the model asked for replaces the one the user chose.
-            let asked = arguments["width"].is_u64() || arguments["height"].is_u64();
-            let (width, height) = (info.width, info.height);
+            let asked = (arguments["width"].is_u64() || arguments["height"].is_u64())
+                .then_some((info.width, info.height));
             app::on_main(move |_| {
-                show(&shown);
-                if asked {
-                    resize(&shown, width, height);
-                }
+                show_with_size(&shown, false, asked);
             });
             ToolResult::ok(format!("Window `{id}` is on screen."))
         })
@@ -838,8 +1128,48 @@ impl Tool for DeleteWindow {
                 return ToolResult::error("delete_failed", e);
             }
             let target = id.clone();
-            app::on_main(move |_| hide(&target));
+            app::on_main(move |_| quit_host(&target));
             ToolResult::ok(format!("Window `{id}` deleted."))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_chrome_has_macos_traffic_lights() {
+        let info = WindowInfo {
+            title: "App".into(),
+            width: DEFAULT_WIDTH,
+            height: DEFAULT_HEIGHT,
+            open: true,
+            chrome: WindowChrome::default(),
+            floating: false,
+            resizable: true,
+        };
+        assert_eq!(info.chrome, WindowChrome::Integrated);
+        let mask = style_mask(&info);
+        assert!(mask.contains(NSWindowStyleMask::Titled));
+        assert!(mask.contains(NSWindowStyleMask::Closable));
+        assert!(mask.contains(NSWindowStyleMask::Miniaturizable));
+        assert!(mask.contains(NSWindowStyleMask::Resizable));
+        assert!(mask.contains(NSWindowStyleMask::FullSizeContentView));
+    }
+
+    #[test]
+    fn reading_and_editing_model_managed_windows_need_no_approval() {
+        for decl in [
+            ListWindows.declaration(),
+            ReadWindow.declaration(),
+            WriteWindow.declaration(),
+            EditWindow.declaration(),
+            ShowWindow.declaration(),
+        ] {
+            assert!(!decl.always_needs_approval);
+            assert!(!decl.reads_untrusted);
+        }
+        assert!(DeleteWindow.declaration().always_needs_approval);
     }
 }

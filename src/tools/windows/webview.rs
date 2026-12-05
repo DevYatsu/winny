@@ -1065,6 +1065,10 @@ impl Tool for ShowWindow {
         declaration(Risk::Write, false, false, 256)
     }
 
+    fn finishes_silently(&self, _arguments: &Value) -> bool {
+        true
+    }
+
     fn preview(&self, arguments: &Value) -> Preview {
         let verb = if arguments["visible"].as_bool() == Some(false) {
             "Close"
@@ -1091,7 +1095,7 @@ impl Tool for ShowWindow {
             let target = id.clone();
             app::on_main(move |_| {
                 if visible {
-                    show(&target);
+                    show_and_focus(&target);
                 } else {
                     hide(&target);
                 }
@@ -1239,5 +1243,7 @@ mod tests {
             assert!(!decl.reads_untrusted);
         }
         assert!(DeleteWindow.declaration().always_needs_approval);
+        assert!(ShowWindow.finishes_silently(&json!({"id": "timer", "visible": true})));
+        assert!(ShowWindow.finishes_silently(&json!({"id": "timer", "visible": false})));
     }
 }

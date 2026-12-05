@@ -329,15 +329,21 @@ impl Listener {
         app::post(Input::Session(session, event));
     }
 
-    fn recognizer_failed(&mut self, session: SessionId, message: String) {
+    fn recognizer_failed(&mut self, session: SessionId, domain: String, code: isize, message: String) {
         // Cancelling a task also reports an error; `wanted` filters that out.
-        if self.wanted == Some(session) {
-            log!("recognizer error: {message}");
-            fail(
-                session,
-                format!("Speech recognition failed: {message}. Try again."),
-            );
+        if self.wanted != Some(session) {
+            return;
         }
+        if is_no_speech_error(&domain, code, &message) {
+            log!("recognizer reported no speech (domain={domain}, code={code})");
+            app::post(Input::Session(session, SessionEvent::NoSpeechTimeout));
+            return;
+        }
+        log!("recognizer error (domain={domain}, code={code}): {message}");
+        fail(
+            session,
+            format!("Speech recognition failed: {message}. Try again."),
+        );
     }
 
     /// Stops the engine on the audio worker, which turns the microphone indicator off.
@@ -546,8 +552,13 @@ impl RunningAudio {
                         let text = result.bestTranscription().formattedString().to_string();
                         app::on_main(move |app| app.listener.heard(session, text));
                     } else if let Some(error) = error.as_ref() {
+                        let domain = error.domain().to_string();
+                        let code = error.code();
                         let message = error.localizedDescription().to_string();
-                        app::on_main(move |app| app.listener.recognizer_failed(session, message));
+                        app::on_main(move |app| {
+                            app.listener
+                                .recognizer_failed(session, domain, code, message);
+                        });
                     }
                 },
             );
@@ -584,5 +595,25 @@ fn first_channel(buffer: &AVAudioPCMBuffer) -> &[f32] {
             return &[];
         }
         std::slice::from_raw_parts((*channels).as_ptr(), buffer.frameLength() as usize)
+    }
+}
+
+/// Apple's on-device recognizer reports `kAFAssistantErrorDomain` code 1110
+/// ("No speech detected") when the user stays silent; treat it as a normal
+/// silence timeout instead of surfacing an error card.
+fn is_no_speech_error(domain: &str, code: isize, message: &str) -> bool {
+    (domain == "kAFAssistantErrorDomain" && code == 1110)
+        || message.trim().eq_ignore_ascii_case("no speech detected")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_speech_error_is_recognized_by_code_or_message() {
+        assert!(is_no_speech_error("kAFAssistantErrorDomain", 1110, "Aucune parole détectée"));
+        assert!(is_no_speech_error("other", 0, "No speech detected"));
+        assert!(!is_no_speech_error("kAFAssistantErrorDomain", 203, "Retry"));
     }
 }

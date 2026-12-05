@@ -90,6 +90,15 @@ define_class!(
             }
         }
 
+        #[unsafe(method(revertApp:))]
+        fn revert_app(&self, sender: &NSMenuItem) {
+            if let Some(id) = item_id(sender)
+                && let Err(e) = custom_window::revert_now(&id)
+            {
+                log!("could not revert window {id}: {e}");
+            }
+        }
+
         #[unsafe(method(askByTyping:))]
         fn ask_by_typing(&self, _sender: &AnyObject) {
             app::on_main(|app| app.open_type_prompt());
@@ -258,6 +267,17 @@ fn populate(mtm: MainThreadMarker, menu: &NSMenu, target: &StatusBarDelegate) {
                 Some(id),
             );
             app_menu.addItem(&reset_item);
+
+            let has_prev = WindowStore::user().is_ok_and(|store| store.has_previous(id));
+            let revert_item = make_item(
+                mtm,
+                "Revert to Previous Version",
+                Some(sel!(revertApp:)),
+                Some(target),
+                Some(id),
+            );
+            revert_item.setEnabled(has_prev);
+            app_menu.addItem(&revert_item);
 
             app_menu.addItem(&NSMenuItem::separatorItem(mtm));
 

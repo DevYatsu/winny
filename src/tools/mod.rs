@@ -228,6 +228,7 @@ pub fn build() -> Registry {
         .with(windows::webview::ReadWindow)
         .with(windows::webview::WriteWindow)
         .with(windows::webview::EditWindow)
+        .with(windows::webview::RevertWindow)
         .with(windows::webview::ShowWindow)
         .with(windows::webview::DeleteWindow)
 }

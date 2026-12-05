@@ -7,7 +7,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::process::Command;
+use std::process::{Child, Command};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -207,7 +207,7 @@ struct Page {
 
 thread_local! {
     static PAGES: RefCell<HashMap<String, Page>> = RefCell::new(HashMap::new());
-    static HOST_PIDS: RefCell<HashMap<String, u32>> = RefCell::new(HashMap::new());
+    static HOST_CHILDREN: RefCell<HashMap<String, Child>> = RefCell::new(HashMap::new());
 }
 
 fn forget(id: &str) {
@@ -319,22 +319,28 @@ fn use_host_process() -> bool {
 }
 
 fn is_host_running(id: &str) -> bool {
-    let bid = NSString::from_str(&windows::bundle_id(id));
-    if !NSRunningApplication::runningApplicationsWithBundleIdentifier(&bid).is_empty() {
+    let child_alive = HOST_CHILDREN.with(|children| {
+        let mut children = children.borrow_mut();
+        let Some(child) = children.get_mut(id) else {
+            return false;
+        };
+        // `try_wait` both reaps exited children (preventing zombies that would
+        // fool `kill(pid, 0)`) and reports whether the process is still alive.
+        match child.try_wait() {
+            Ok(None) => true,
+            Ok(Some(_)) | Err(_) => {
+                children.remove(id);
+                false
+            }
+        }
+    });
+    if child_alive {
         return true;
     }
-    let alive = HOST_PIDS.with(|pids| {
-        pids.borrow()
-            .get(id)
-            .copied()
-            .is_some_and(|pid| unsafe { libc::kill(pid as libc::pid_t, 0) == 0 })
-    });
-    if !alive {
-        HOST_PIDS.with(|pids| {
-            pids.borrow_mut().remove(id);
-        });
-    }
-    alive
+    let bid = NSString::from_str(&windows::bundle_id(id));
+    NSRunningApplication::runningApplicationsWithBundleIdentifier(&bid)
+        .iter()
+        .any(|app| !app.isTerminated())
 }
 
 fn apply_dock_icon(base64: &str) {
@@ -405,8 +411,8 @@ fn show_with_size(id: &str, focus: bool, size: Option<(u32, u32)>) {
         }
         match cmd.spawn() {
             Ok(child) => {
-                HOST_PIDS.with(|pids| {
-                    pids.borrow_mut().insert(id.to_owned(), child.id());
+                HOST_CHILDREN.with(|children| {
+                    children.borrow_mut().insert(id.to_owned(), child);
                 });
             }
             Err(e) => log!("window {id}: could not launch app host: {e}"),
@@ -468,8 +474,10 @@ fn quit_host(id: &str) {
         for app in NSRunningApplication::runningApplicationsWithBundleIdentifier(&bid) {
             app.terminate();
         }
-        HOST_PIDS.with(|pids| {
-            pids.borrow_mut().remove(id);
+        HOST_CHILDREN.with(|children| {
+            if let Some(mut child) = children.borrow_mut().remove(id) {
+                let _ = child.try_wait();
+            }
         });
     } else {
         hide_in_process(id);
@@ -495,6 +503,14 @@ pub fn reset_data(id: &str) -> Result<(), String> {
             show_in_process(id, false);
         }
     }
+    Ok(())
+}
+
+/// Restores a window to its previous saved version and reloads it on screen.
+pub fn revert_now(id: &str) -> Result<(), String> {
+    let store = WindowStore::user()?;
+    store.revert(id)?;
+    show(id);
     Ok(())
 }
 
@@ -936,7 +952,8 @@ impl Tool for WriteWindow {
             };
             let html = arguments["html"].as_str().unwrap_or_default();
             let saved = store
-                .save_page(&id, html)
+                .snapshot(&id)
+                .and_then(|()| store.save_page(&id, html))
                 .and_then(|()| store.save_info(&id, &info));
             if let Err(e) = saved {
                 return ToolResult::error("write_failed", e);
@@ -1007,6 +1024,7 @@ impl Tool for EditWindow {
                     if page.chars().count() > MAX_PAGE {
                         return Err(format!("the page would pass {MAX_PAGE} characters"));
                     }
+                    store.snapshot(&id)?;
                     store.save_page(&id, &page)
                 });
             if let Err(e) = edited {
@@ -1082,6 +1100,55 @@ impl Tool for ShowWindow {
                 "Window `{id}` {}.",
                 if visible { "opened" } else { "closed" }
             ))
+        })
+    }
+}
+
+/// Restores a window to its previous saved version and reloads it.
+pub struct RevertWindow;
+
+impl Tool for RevertWindow {
+    fn name(&self) -> &'static str {
+        "revert_window"
+    }
+
+    fn description(&self) -> &'static str {
+        "Restore one of the user's windows to its previous saved version (undo the last \
+         write_window or edit_window change) and reload it on screen."
+    }
+
+    fn parameters_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {"id": {"type": "string", "maxLength": 40, "description": ID}},
+            "required": ["id"],
+        })
+    }
+
+    fn declaration(&self) -> Declaration {
+        declaration(Risk::Write, false, false, 256)
+    }
+
+    fn preview(&self, arguments: &Value) -> Preview {
+        Preview {
+            title: format!("Revert window {}", id_of(arguments)),
+            input: String::new(),
+        }
+    }
+
+    fn execute(&self, arguments: Value) -> BoxFuture<'_, ToolResult> {
+        Box::pin(async move {
+            let store = match store() {
+                Ok(store) => store,
+                Err(error) => return error,
+            };
+            let id = id_of(&arguments).to_owned();
+            if let Err(e) = store.revert(&id) {
+                return ToolResult::error("revert_failed", e);
+            }
+            let shown = id.clone();
+            app::on_main(move |_| show(&shown));
+            ToolResult::ok(format!("Window `{id}` reverted to its previous version."))
         })
     }
 }
@@ -1165,6 +1232,7 @@ mod tests {
             ReadWindow.declaration(),
             WriteWindow.declaration(),
             EditWindow.declaration(),
+            RevertWindow.declaration(),
             ShowWindow.declaration(),
         ] {
             assert!(!decl.always_needs_approval);

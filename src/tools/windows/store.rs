@@ -15,6 +15,8 @@ const PAGE: &str = "page.html";
 const INFO: &str = "window.json";
 const DATA: &str = "data.json";
 const CONTROL: &str = "control.json";
+const HISTORY: &str = "history";
+const MAX_HISTORY: usize = 10;
 const BUNDLE_DIR: &str = "App.app";
 const BUNDLE_EXEC: &str = "winny-app";
 
@@ -178,6 +180,94 @@ impl WindowStore {
         let text = fs::read_to_string(self.folder(id).ok()?.join(CONTROL)).ok()?;
         serde_json::from_str(&text).ok()
     }
+
+    /// Saves a snapshot of the current `page.html` (and `window.json` if present)
+    /// into `history/` before an edit or rewrite. Keeps at most `MAX_HISTORY` versions.
+    pub fn snapshot(&self, id: &str) -> Result<(), String> {
+        let folder = self.folder(id)?;
+        let Ok(page) = fs::read_to_string(folder.join(PAGE)) else {
+            return Ok(());
+        };
+        let info = fs::read_to_string(folder.join(INFO)).ok();
+        let history = folder.join(HISTORY);
+        let existing = history_ids(&history);
+        if let Some(&latest) = existing.last() {
+            let same_page = fs::read_to_string(history.join(format!("{latest}.html")))
+                .is_ok_and(|prev| prev == page);
+            let same_info = match &info {
+                Some(text) => fs::read_to_string(history.join(format!("{latest}.json")))
+                    .is_ok_and(|prev| prev == *text),
+                None => !history.join(format!("{latest}.json")).exists(),
+            };
+            if same_page && same_info {
+                return Ok(());
+            }
+        }
+        fs::create_dir_all(&history).map_err(|e| e.to_string())?;
+        let next = existing.last().copied().unwrap_or(0) + 1;
+        write(&history.join(format!("{next}.html")), &page)?;
+        if let Some(info_text) = info {
+            write(&history.join(format!("{next}.json")), &info_text)?;
+        }
+        let mut all = existing;
+        all.push(next);
+        if all.len() > MAX_HISTORY {
+            for old in &all[..all.len() - MAX_HISTORY] {
+                let _ = fs::remove_file(history.join(format!("{old}.html")));
+                let _ = fs::remove_file(history.join(format!("{old}.json")));
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether at least one previous version is available to restore.
+    pub fn has_previous(&self, id: &str) -> bool {
+        self.folder(id)
+            .is_ok_and(|folder| !history_ids(&folder.join(HISTORY)).is_empty())
+    }
+
+    /// Restores the most recent snapshot from `history/`, removing it from the stack.
+    pub fn revert(&self, id: &str) -> Result<(), String> {
+        let folder = self.folder(id)?;
+        let history = folder.join(HISTORY);
+        let latest = history_ids(&history)
+            .into_iter()
+            .next_back()
+            .ok_or_else(|| format!("window `{id}` has no previous version to restore"))?;
+        let snap_html = history.join(format!("{latest}.html"));
+        let snap_info = history.join(format!("{latest}.json"));
+        let page = read(&snap_html)?;
+        write(&folder.join(PAGE), &page)?;
+        if let Ok(info_text) = fs::read_to_string(&snap_info) {
+            // Preserve the current open state while restoring design/title/size.
+            let was_open = self.info(id).map(|i| i.open).unwrap_or(true);
+            if let Ok(mut restored) = serde_json::from_str::<WindowInfo>(&info_text) {
+                restored.open = was_open;
+                self.save_info(id, &restored)?;
+            } else {
+                write(&folder.join(INFO), &info_text)?;
+            }
+        }
+        let _ = fs::remove_file(snap_html);
+        let _ = fs::remove_file(snap_info);
+        Ok(())
+    }
+}
+
+fn history_ids(history: &Path) -> Vec<u64> {
+    let Ok(entries) = fs::read_dir(history) else {
+        return Vec::new();
+    };
+    let mut ids: Vec<u64> = entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let stem = name.to_str()?.strip_suffix(".html")?;
+            stem.parse::<u64>().ok()
+        })
+        .collect();
+    ids.sort_unstable();
+    ids
 }
 
 fn read(path: &Path) -> Result<String, String> {
@@ -282,5 +372,31 @@ mod tests {
         let second = store.read_command("timer").unwrap();
         assert_eq!(second.action, HostAction::Hide);
         assert!(second.seq > first.seq);
+    }
+
+    #[test]
+    fn snapshots_revert_in_lifo_order_and_cap_history() {
+        let store = scratch("history");
+        assert!(!store.has_previous("app"));
+        assert!(store.revert("app").is_err());
+
+        store.save_page("app", "<p>v1</p>").unwrap();
+        store.save_info("app", &info(true)).unwrap();
+        assert!(!store.has_previous("app"));
+
+        store.snapshot("app").unwrap();
+        store.save_page("app", "<p>v2</p>").unwrap();
+        assert!(store.has_previous("app"));
+
+        store.snapshot("app").unwrap();
+        store.save_page("app", "<p>v3</p>").unwrap();
+
+        store.revert("app").unwrap();
+        assert_eq!(store.page("app").unwrap(), "<p>v2</p>");
+        assert!(store.has_previous("app"));
+
+        store.revert("app").unwrap();
+        assert_eq!(store.page("app").unwrap(), "<p>v1</p>");
+        assert!(!store.has_previous("app"));
     }
 }

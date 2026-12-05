@@ -52,6 +52,10 @@ impl Tool for OpenUrl {
         }
     }
 
+    fn finishes_silently(&self, _arguments: &Value) -> bool {
+        true
+    }
+
     fn preview(&self, arguments: &Value) -> Preview {
         Preview {
             title: "Open website".into(),

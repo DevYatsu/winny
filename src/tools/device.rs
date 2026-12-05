@@ -356,6 +356,10 @@ impl Tool for DeviceControl {
         }
     }
 
+    fn finishes_silently(&self, arguments: &Value) -> bool {
+        arguments["action"].as_str() != Some("list_audio_outputs")
+    }
+
     fn preview(&self, arguments: &Value) -> Preview {
         let action = arguments["action"].as_str().unwrap_or_default();
         let input = arguments["device"]
@@ -543,5 +547,8 @@ Device: en3
             .is_ok()
         );
         assert!(schema::validate(&s, &json!({"action": "reboot"})).is_err());
+        assert!(DeviceControl.finishes_silently(&json!({"action": "brightness_up"})));
+        assert!(DeviceControl.finishes_silently(&json!({"action": "wifi_off"})));
+        assert!(!DeviceControl.finishes_silently(&json!({"action": "list_audio_outputs"})));
     }
 }

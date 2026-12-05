@@ -335,3 +335,81 @@ fn follow_up_prunes_stale_large_tool_outputs_and_images() {
         other => panic!("expected ToolResult, got {other:?}"),
     }
 }
+
+struct SilentCommand {
+    runs: std::sync::Arc<AtomicUsize>,
+    fail: bool,
+}
+
+impl Tool for SilentCommand {
+    fn name(&self) -> &'static str {
+        "cmd"
+    }
+    fn description(&self) -> &'static str {
+        "one-shot command"
+    }
+    fn parameters_schema(&self) -> Value {
+        json!({"type": "object", "properties": {}})
+    }
+    fn declaration(&self) -> Declaration {
+        Declaration {
+            risk: Risk::Write,
+            permissions: &[],
+            timeout: Duration::from_millis(50),
+            output_cap: 64,
+            always_needs_approval: false,
+            reads_untrusted: false,
+        }
+    }
+    fn finishes_silently(&self, _arguments: &Value) -> bool {
+        true
+    }
+    fn preview(&self, _arguments: &Value) -> Preview {
+        Preview {
+            title: "Command".into(),
+            input: String::new(),
+        }
+    }
+    fn execute(&self, _arguments: Value) -> BoxFuture<'_, ToolResult> {
+        Box::pin(async move {
+            self.runs.fetch_add(1, Ordering::SeqCst);
+            if self.fail {
+                ToolResult::error("cmd_failed", "boom")
+            } else {
+                ToolResult::ok("Done.")
+            }
+        })
+    }
+}
+
+#[test]
+fn a_silent_command_finishes_in_done_without_a_second_model_turn() {
+    let runs = std::sync::Arc::new(AtomicUsize::new(0));
+    let tools = Registry::default().with(SilentCommand {
+        runs: runs.clone(),
+        fail: false,
+    });
+    // If a second model turn happened, `says("unwanted")` would put the controller
+    // in FollowUp with a text message instead of Done.
+    let fake = model(vec![calls("cmd", "{}"), says("unwanted")]);
+    let controller = run(&fake, &tools);
+    assert_eq!(controller.state(), State::Done);
+    assert_eq!(controller.message(), "");
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+    assert_eq!(fake.script.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn a_failed_silent_command_returns_the_error_to_the_model() {
+    let runs = std::sync::Arc::new(AtomicUsize::new(0));
+    let tools = Registry::default().with(SilentCommand {
+        runs: runs.clone(),
+        fail: true,
+    });
+    let fake = model(vec![calls("cmd", "{}"), says("Sorry, it failed.")]);
+    let controller = run(&fake, &tools);
+    assert_eq!(controller.state(), State::FollowUp);
+    assert_eq!(controller.message(), "Sorry, it failed.");
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+    assert!(returned(&fake).contains("cmd_failed"));
+}

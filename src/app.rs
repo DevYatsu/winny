@@ -141,7 +141,9 @@ impl App {
             if after == State::Idle {
                 audio::resume_players();
             }
-            if before == State::Thinking && matches!(after, State::Answer | State::Done) {
+            if matches!(before, State::Thinking | State::Executing)
+                && matches!(after, State::Answer | State::Done)
+            {
                 stats::record_reply_completed();
             }
             // Replies are private, so only failures are logged.

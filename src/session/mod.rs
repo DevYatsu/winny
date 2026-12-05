@@ -13,7 +13,7 @@ use std::collections::VecDeque;
 use crate::config::settings::is_settings_request;
 use crate::listen::chime::Chime;
 use crate::stats::is_stats_request;
-use crate::tools::{Risk, ToolResult};
+use crate::tools::{Risk, Status, ToolResult};
 use crate::ui::presentation::{self, Choice, Presentation};
 
 /// Identifies one session. Adapters echo it back on every event they send,
@@ -55,6 +55,9 @@ pub struct ToolRequest {
     pub risk: Risk,
     pub needs_approval: bool,
     pub reads_untrusted: bool,
+    /// When true and every step in the turn succeeds, the session ends
+    /// directly in `State::Done` without asking the model for a reply.
+    pub finishes_silently: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -186,6 +189,9 @@ struct Session {
     open: bool,
     /// A step has read text that could carry injected instructions.
     holds_untrusted_text: bool,
+    /// Whether every completed step of the current plan was a silent command
+    /// that succeeded.
+    turn_finishes_silently: bool,
 }
 
 pub struct SessionController {
@@ -565,6 +571,7 @@ impl SessionController {
             return self.finish(State::Done, String::new(), fx);
         }
         self.session.results.clear();
+        self.session.turn_finishes_silently = true;
         for request in requests {
             self.last_step += 1;
             self.session.pending.push_back(Step {
@@ -593,12 +600,16 @@ impl SessionController {
             }
             None => {
                 self.session.current = None;
-                self.think();
-                // The results stay readable until the next plan replaces them.
-                fx.push(Effect::ContinueModel(
-                    SessionId(self.session.id),
-                    self.session.results.clone(),
-                ));
+                if self.session.turn_finishes_silently && !self.session.results.is_empty() {
+                    self.finish(State::Done, String::new(), fx);
+                } else {
+                    self.think();
+                    // The results stay readable until the next plan replaces them.
+                    fx.push(Effect::ContinueModel(
+                        SessionId(self.session.id),
+                        self.session.results.clone(),
+                    ));
+                }
             }
         }
     }
@@ -623,6 +634,8 @@ impl SessionController {
         }
         result.reads_untrusted |= step.request.reads_untrusted;
         self.session.holds_untrusted_text |= result.reads_untrusted;
+        self.session.turn_finishes_silently &=
+            step.request.finishes_silently && result.result.status == Status::Ok;
         self.session.last_output = Some((step.clone(), result.result.clone()));
         self.session.results.push(result);
         self.advance(fx);

@@ -196,6 +196,10 @@ impl Tool for ReplaceSelection {
         declaration(Risk::Write, false)
     }
 
+    fn finishes_silently(&self, _arguments: &Value) -> bool {
+        true
+    }
+
     fn preview(&self, arguments: &Value) -> Preview {
         Preview {
             title: "Replace highlighted text".into(),

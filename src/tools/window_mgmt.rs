@@ -419,6 +419,10 @@ impl Tool for ManageWindow {
         }
     }
 
+    fn finishes_silently(&self, _arguments: &Value) -> bool {
+        true
+    }
+
     fn preview(&self, arguments: &Value) -> Preview {
         let action = arguments["action"].as_str().unwrap_or_default();
         let app = arguments["app"].as_str().unwrap_or_default();

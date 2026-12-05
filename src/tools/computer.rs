@@ -145,6 +145,10 @@ impl Tool for OpenApp {
         declaration(&[])
     }
 
+    fn finishes_silently(&self, _arguments: &Value) -> bool {
+        true
+    }
+
     fn preview(&self, arguments: &Value) -> Preview {
         Preview {
             title: "Open app".into(),
@@ -313,6 +317,10 @@ impl Tool for OpenPath {
         declaration(&[])
     }
 
+    fn finishes_silently(&self, _arguments: &Value) -> bool {
+        true
+    }
+
     fn preview(&self, arguments: &Value) -> Preview {
         let app = arguments["app"]
             .as_str()
@@ -401,6 +409,10 @@ impl Tool for QuitApp {
 
     fn declaration(&self) -> Declaration {
         declaration(&[])
+    }
+
+    fn finishes_silently(&self, _arguments: &Value) -> bool {
+        true
     }
 
     fn preview(&self, arguments: &Value) -> Preview {
@@ -515,6 +527,10 @@ impl Tool for MediaControl {
         declaration(&[Permission::Accessibility])
     }
 
+    fn finishes_silently(&self, _arguments: &Value) -> bool {
+        true
+    }
+
     fn preview(&self, arguments: &Value) -> Preview {
         Preview {
             title: format!("Media: {}", action(arguments)),
@@ -566,6 +582,10 @@ impl Tool for Volume {
 
     fn declaration(&self) -> Declaration {
         declaration(&[])
+    }
+
+    fn finishes_silently(&self, _arguments: &Value) -> bool {
+        true
     }
 
     fn preview(&self, arguments: &Value) -> Preview {
@@ -621,6 +641,10 @@ impl Tool for SystemAction {
 
     fn declaration(&self) -> Declaration {
         declaration(&[Permission::Accessibility, Permission::Automation])
+    }
+
+    fn finishes_silently(&self, _arguments: &Value) -> bool {
+        true
     }
 
     fn preview(&self, arguments: &Value) -> Preview {

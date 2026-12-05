@@ -79,6 +79,10 @@ impl Tool for TypeText {
         }
     }
 
+    fn finishes_silently(&self, _arguments: &Value) -> bool {
+        true
+    }
+
     fn preview(&self, arguments: &Value) -> Preview {
         Preview {
             title: "Type text".into(),

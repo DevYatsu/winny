@@ -38,6 +38,10 @@ impl Tool for OpenSettings {
         }
     }
 
+    fn finishes_silently(&self, _arguments: &Value) -> bool {
+        true
+    }
+
     fn preview(&self, _arguments: &Value) -> Preview {
         Preview {
             title: "Open settings".into(),

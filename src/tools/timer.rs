@@ -182,6 +182,10 @@ impl Tool for SetTimer {
         }
     }
 
+    fn finishes_silently(&self, arguments: &Value) -> bool {
+        arguments["action"].as_str() == Some("start")
+    }
+
     fn preview(&self, arguments: &Value) -> Preview {
         let action = arguments["action"].as_str().unwrap_or_default();
         let input = match action {
@@ -309,5 +313,8 @@ mod tests {
         );
         assert!(schema::validate(&s, &json!({"action": "list"})).is_ok());
         assert!(schema::validate(&s, &json!({"action": "pause"})).is_err());
+        assert!(SetTimer.finishes_silently(&json!({"action": "start", "seconds": 60})));
+        assert!(!SetTimer.finishes_silently(&json!({"action": "list"})));
+        assert!(!SetTimer.finishes_silently(&json!({"action": "cancel"})));
     }
 }

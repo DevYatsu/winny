@@ -40,6 +40,10 @@ impl Tool for OpenStats {
         }
     }
 
+    fn finishes_silently(&self, _arguments: &Value) -> bool {
+        true
+    }
+
     fn preview(&self, _arguments: &Value) -> Preview {
         Preview {
             title: "Open stats".into(),

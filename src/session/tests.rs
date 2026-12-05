@@ -26,6 +26,7 @@ fn request(call_id: &str, needs_approval: bool) -> ToolRequest {
         risk: Risk::Read,
         needs_approval,
         reads_untrusted: false,
+        finishes_silently: false,
     }
 }
 
@@ -688,4 +689,64 @@ fn muting_keeps_the_reply_and_a_final_reply_can_dismiss_itself() {
     reply.look.dismiss_after = Some(4);
     let fx = session(&mut c, SessionEvent::ModelAnswer(reply));
     assert!(fx.contains(&Effect::DismissAfter(c.session_id().unwrap(), 4)));
+}
+
+fn silent(call_id: &str) -> ToolRequest {
+    ToolRequest {
+        finishes_silently: true,
+        ..request(call_id, false)
+    }
+}
+
+#[test]
+fn silent_commands_end_directly_in_done_on_success() {
+    let mut c = in_state(State::Thinking);
+    session(
+        &mut c,
+        SessionEvent::ModelToolRequests(vec![silent("a"), silent("b")]),
+    );
+    assert_eq!(c.state(), State::Executing);
+    let fx = session(&mut c, SessionEvent::ToolFinished(result("a")));
+    assert!(matches!(fx[..], [Effect::ExecuteTool(..)]));
+    let fx = session(&mut c, SessionEvent::ToolFinished(result("b")));
+    let id = c.session_id().unwrap();
+    assert_eq!(c.state(), State::Done);
+    assert_eq!(
+        fx,
+        [
+            Effect::PlayChime(Chime::Done),
+            Effect::StartDisplayTimer(id, State::Done),
+        ]
+    );
+    session(&mut c, SessionEvent::DisplayTimerElapsed);
+    assert_eq!(c.state(), State::Idle);
+}
+
+#[test]
+fn failed_or_mixed_silent_commands_still_continue_to_model() {
+    // Failure returns to the model so it can recover or report the error.
+    let mut c = in_state(State::Thinking);
+    session(&mut c, SessionEvent::ModelToolRequests(vec![silent("a")]));
+    let err = StepResult {
+        call_id: "a".into(),
+        result: ToolResult::error("failed", "nope"),
+        reads_untrusted: false,
+    };
+    let fx = session(&mut c, SessionEvent::ToolFinished(err.clone()));
+    assert_eq!(c.state(), State::Thinking);
+    assert_eq!(
+        fx,
+        [Effect::ContinueModel(c.session_id().unwrap(), vec![err])]
+    );
+
+    // Mixing a query tool with a silent command returns both results to the model.
+    let mut c = in_state(State::Thinking);
+    session(
+        &mut c,
+        SessionEvent::ModelToolRequests(vec![request("q", false), silent("a")]),
+    );
+    session(&mut c, SessionEvent::ToolFinished(result("q")));
+    let fx = session(&mut c, SessionEvent::ToolFinished(result("a")));
+    assert_eq!(c.state(), State::Thinking);
+    assert!(matches!(fx[..], [Effect::ContinueModel(..)]));
 }

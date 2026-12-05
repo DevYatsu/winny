@@ -3,10 +3,11 @@
 use std::cell::RefCell;
 
 use objc2::rc::Retained;
-use objc2::{MainThreadMarker, MainThreadOnly};
+use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
-    NSAccessibility, NSColor, NSControlSize, NSFont, NSImage, NSImageSymbolConfiguration,
-    NSImageView, NSLineBreakMode, NSScreen, NSScrollView, NSScrollerStyle, NSTextField, NSView,
+    NSAccessibility, NSBox, NSBoxType, NSColor, NSControlSize, NSFont, NSImage,
+    NSImageSymbolConfiguration, NSImageView, NSLineBreakMode, NSScreen, NSScrollView,
+    NSScrollerStyle, NSTextField, NSTitlePosition, NSView,
 };
 use objc2_foundation::{NSNumber, NSPoint, NSSize, NSString, ns_string};
 use objc2_quartz_core::{CABasicAnimation, CAMediaTiming};
@@ -33,8 +34,28 @@ const ROW_GAP: f64 = 4.0;
 const SCREEN_SHARE: f64 = 0.62;
 const MAX_BODY: f64 = 720.0;
 const MIN_BODY: f64 = 260.0;
-const MAX_CONTEXT: f64 = 80.0;
 const SCROLLER: f64 = 16.0;
+const CODE_PADDING: f64 = 8.0;
+const CODE_RADIUS: f64 = 8.0;
+const DIVIDER_GAP: f64 = 10.0;
+const UNTRUSTED_PREFIX: &str = "Untrusted content was read in this session";
+
+define_class!(
+    // SAFETY: NSView allows subclassing, and the class has no `Drop`.
+    #[unsafe(super(NSView))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "WinnySheetColumn"]
+    #[ivars = ()]
+    struct SheetColumn;
+
+    impl SheetColumn {
+        // Lays out from the top, so a scroll view opens at the start.
+        #[unsafe(method(isFlipped))]
+        fn is_flipped(&self) -> bool {
+            true
+        }
+    }
+);
 /// The narrowest and widest a button gets.
 const BUTTON_WIDTH: f64 = 52.0;
 const MAX_BUTTON: f64 = 190.0;
@@ -133,53 +154,52 @@ pub fn view(
         };
         label(mtm, text, style, width)
     });
-    let context = sheet
+    let (warning_text, extra_context) = sheet
         .context
         .as_deref()
-        .map(|text| plain(mtm, text, width, MAX_CONTEXT));
+        .map_or((None, None), split_context);
+    let warning = warning_text.map(|text| {
+        let field = label(mtm, text, Style::Warning, width);
+        Retained::into_super(Retained::into_super(field))
+    });
     // Filled while the body is built, which may happen twice.
     let code_buttons = RefCell::new(Vec::new());
     // A figure may be its value alone.
     let has_body = !(sheet.lead.is_some() && sheet.body.trim().is_empty());
-    let body = match sheet.format {
-        Format::Plain => plain(mtm, &sheet.body, width, max_body),
-        Format::Markdown => scrolling(mtm, max_body, width, |width| {
-            code_buttons.borrow_mut().clear();
-            rich::view(mtm, &sheet.body, width, &mut |block| {
-                sheet
-                    .code_buttons
-                    .iter()
-                    .filter(|(at, _)| *at == block)
-                    .map(|(_, spec)| {
-                        let made = made_button(mtm, spec, AcceptState::KeyReady, on_action);
-                        // A borderless button keeps the corner of the code quiet.
-                        made.view.setBordered(false);
-                        let view = Retained::into_super(Retained::into_super(made.view.clone()));
-                        code_buttons.borrow_mut().push(made);
-                        view
-                    })
-                    .collect()
-            })
-        }),
-        Format::Exact => {
-            // A left-to-right override on each line stops bidirectional text
-            // from reordering what is shown.
-            let ordered: Vec<String> = sheet
-                .body
-                .split('\n')
-                .map(|line| format!("\u{202D}{line}"))
-                .collect();
-            let ordered = ordered.join("\n");
-            scrolling(mtm, max_body, width, |width| {
-                Retained::into_super(Retained::into_super(label(
-                    mtm,
-                    &ordered,
-                    Style::Fixed,
-                    width,
-                )))
-            })
+    let body = scrolling(mtm, max_body, width, |width| {
+        let main = match sheet.format {
+            Format::Plain => Retained::into_super(Retained::into_super(label(
+                mtm,
+                &sheet.body,
+                Style::Plain,
+                width,
+            ))),
+            Format::Markdown => {
+                code_buttons.borrow_mut().clear();
+                rich::view(mtm, &sheet.body, width, &mut |block| {
+                    sheet
+                        .code_buttons
+                        .iter()
+                        .filter(|(at, _)| *at == block)
+                        .map(|(_, spec)| {
+                            let made = made_button(mtm, spec, AcceptState::KeyReady, on_action);
+                            // A borderless button keeps the corner of the code quiet.
+                            made.view.setBordered(false);
+                            let view =
+                                Retained::into_super(Retained::into_super(made.view.clone()));
+                            code_buttons.borrow_mut().push(made);
+                            view
+                        })
+                        .collect()
+                })
+            }
+            Format::Exact => exact_box(mtm, &sheet.body, width),
+        };
+        match extra_context {
+            Some(ctx) => stack_with_context(mtm, main, ctx, width),
+            None => main,
         }
-    };
+    });
 
     // Buttons fill rows from the right, in the order given.
     let mut rows: Vec<Vec<ActionButton>> = vec![Vec::new()];
@@ -216,8 +236,8 @@ pub fn view(
     if let Some(lead) = lead {
         column.push((Retained::into_super(Retained::into_super(lead)), SPACING));
     }
-    if let Some(context) = context {
-        column.push((Retained::into_super(context), SPACING));
+    if let Some(warning) = warning {
+        column.push((warning, SPACING));
     }
     if has_body {
         column.push((Retained::into_super(body), SPACING));
@@ -419,10 +439,76 @@ fn made_button(
     made
 }
 
-fn plain(mtm: MainThreadMarker, text: &str, width: f64, max: f64) -> Retained<NSScrollView> {
-    scrolling(mtm, max, width, |width| {
-        Retained::into_super(Retained::into_super(label(mtm, text, Style::Plain, width)))
-    })
+/// Splits an untrusted-content notice from any previous step output so the
+/// warning stays pinned above the scroll area while the result scrolls below
+/// the proposed command in one unified scroll view.
+fn split_context(text: &str) -> (Option<&str>, Option<&str>) {
+    if !text.starts_with(UNTRUSTED_PREFIX) {
+        return (None, Some(text));
+    }
+    match text.split_once("\n\n") {
+        Some((warning, rest)) if !rest.trim().is_empty() => (Some(warning), Some(rest)),
+        _ => (Some(text), None),
+    }
+}
+
+/// Exact command/input inside a rounded monospace box, with an LTR override on
+/// every line so bidirectional text cannot reorder what will run.
+fn exact_box(mtm: MainThreadMarker, body: &str, width: f64) -> Retained<NSView> {
+    let ordered: Vec<String> = body.split('\n').map(|line| format!("\u{202D}{line}")).collect();
+    let inner = label(mtm, &ordered.join("\n"), Style::Fixed, width - 2.0 * CODE_PADDING);
+    inner.setFrameOrigin(NSPoint::new(CODE_PADDING, CODE_PADDING));
+    let height = inner.frame().size.height + 2.0 * CODE_PADDING;
+
+    let panel = NSBox::initWithFrame(NSBox::alloc(mtm), rect(0.0, 0.0, width, height));
+    panel.setBoxType(NSBoxType::Custom);
+    panel.setTitlePosition(NSTitlePosition::NoTitle);
+    panel.setContentViewMargins(NSSize::new(0.0, 0.0));
+    panel.setBorderWidth(0.0);
+    panel.setCornerRadius(CODE_RADIUS);
+    panel.setFillColor(&NSColor::quaternaryLabelColor().colorWithAlphaComponent(0.08));
+    panel.addSubview(&inner);
+
+    // Wrap in a flipped container so NSScrollView always opens at the top of a
+    // long command even when there is no context below it.
+    let container = SheetColumn::alloc(mtm).set_ivars(());
+    // SAFETY: NSView's designated initializer.
+    let container: Retained<SheetColumn> =
+        unsafe { msg_send![super(container), initWithFrame: rect(0.0, 0.0, width, height)] };
+    container.addSubview(&panel);
+    Retained::into_super(container)
+}
+
+/// Stacks the main body above muted previous-step context in one flipped view
+/// so approval cards never show two stacked scrollbars.
+fn stack_with_context(
+    mtm: MainThreadMarker,
+    main: Retained<NSView>,
+    context: &str,
+    width: f64,
+) -> Retained<NSView> {
+    let column = SheetColumn::alloc(mtm).set_ivars(());
+    // SAFETY: NSView's designated initializer.
+    let column: Retained<SheetColumn> =
+        unsafe { msg_send![super(column), initWithFrame: rect(0.0, 0.0, width, 0.0)] };
+
+    main.setFrameOrigin(NSPoint::new(0.0, 0.0));
+    let mut y = main.frame().size.height;
+    column.addSubview(&main);
+
+    y += DIVIDER_GAP;
+    let divider = NSBox::initWithFrame(NSBox::alloc(mtm), rect(0.0, y, width, 1.0));
+    divider.setBoxType(NSBoxType::Separator);
+    column.addSubview(&divider);
+    y += 1.0 + DIVIDER_GAP;
+
+    let ctx = label(mtm, context, Style::Muted, width);
+    ctx.setFrameOrigin(NSPoint::new(0.0, y));
+    y += ctx.frame().size.height;
+    column.addSubview(&ctx);
+
+    column.setFrameSize(NSSize::new(width, y));
+    Retained::into_super(column)
 }
 
 /// A scroll area at most `max` points tall, showing the start of a document
@@ -454,6 +540,10 @@ fn scrolling(
 #[derive(Clone, Copy)]
 enum Style {
     Plain,
+    /// Secondary context such as previous tool output.
+    Muted,
+    /// Compact untrusted-content notice pinned above the command.
+    Warning,
     /// A quiet title above the text it introduces.
     Heading,
     Fixed,
@@ -506,7 +596,8 @@ fn label(mtm: MainThreadMarker, text: &str, style: Style, width: f64) -> Retaine
     // SAFETY: reading an immutable AppKit constant.
     let regular = unsafe { objc2_app_kit::NSFontWeightRegular };
     let font = match style {
-        Style::Plain => NSFont::systemFontOfSize(size),
+        Style::Plain | Style::Muted => NSFont::systemFontOfSize(size),
+        Style::Warning => NSFont::systemFontOfSize(NSFont::smallSystemFontSize()),
         Style::Heading => NSFont::boldSystemFontOfSize(NSFont::smallSystemFontSize()),
         Style::Fixed => NSFont::monospacedSystemFontOfSize_weight(size, regular),
         // SAFETY: reading an immutable AppKit constant.
@@ -520,7 +611,8 @@ fn label(mtm: MainThreadMarker, text: &str, style: Style, width: f64) -> Retaine
     };
     field.setFont(Some(&font));
     let color = match style {
-        Style::Heading => NSColor::secondaryLabelColor(),
+        Style::Heading | Style::Muted => NSColor::secondaryLabelColor(),
+        Style::Warning => NSColor::systemOrangeColor(),
         Style::Plain | Style::Fixed | Style::Lead | Style::Figure => NSColor::labelColor(),
     };
     field.setTextColor(Some(&color));
@@ -529,4 +621,26 @@ fn label(mtm: MainThreadMarker, text: &str, style: Style, width: f64) -> Retaine
     let fitted = field.sizeThatFits(NSSize::new(width, f64::MAX));
     field.setFrameSize(NSSize::new(width, fitted.height));
     field
+}
+
+#[cfg(test)]
+mod tests {
+    use super::split_context;
+
+    #[test]
+    fn split_context_separates_untrusted_warning_from_previous_output() {
+        let both = "Untrusted content was read in this session — review carefully before accepting.\n\nResult of “Run command”:\nok";
+        assert_eq!(
+            split_context(both),
+            (
+                Some("Untrusted content was read in this session — review carefully before accepting."),
+                Some("Result of “Run command”:\nok"),
+            )
+        );
+        let warning_only =
+            "Untrusted content was read in this session — review carefully before accepting.";
+        assert_eq!(split_context(warning_only), (Some(warning_only), None));
+        let output_only = "Result of “Run command”:\nhello";
+        assert_eq!(split_context(output_only), (None, Some(output_only)));
+    }
 }

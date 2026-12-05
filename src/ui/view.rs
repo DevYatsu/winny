@@ -295,17 +295,25 @@ fn card(controller: &SessionController, step: &Step, accept_state: AcceptState) 
         ),
         (false, prev) => prev,
     };
+    let body = reveal(&request.input);
+    let width = if context.is_some()
+        || body.lines().any(|line| line.chars().count() > ROOMY_LINE)
+    {
+        Width::Wide
+    } else {
+        Width::Regular
+    };
     Sheet {
         heading: format!("{}?", reveal(&request.title)),
         context,
-        body: reveal(&request.input),
+        body,
         format: Format::Exact,
         tone: if untrusted {
             Tone::Warning
         } else {
             Tone::Neutral
         },
-        width: Width::Regular,
+        width,
         code_buttons: Vec::new(),
         buttons: vec![
             button(
@@ -409,7 +417,10 @@ fn bubble(text: &str, format: Format, look: &Presentation, shown: Shown) -> Shee
         Format::Plain | Format::Exact => (Design::Standard, None, text.to_owned()),
     };
     let width = match (format, look.width) {
-        (Format::Markdown, Width::Regular) if needs_room(&body) => Width::Wide,
+        (Format::Markdown, Width::Compact | Width::Regular) if needs_room(&body) => Width::Wide,
+        (Format::Markdown, Width::Compact) if body.chars().count() > 80 || body.contains('\n') => {
+            Width::Regular
+        }
         (_, width) => width,
     };
     Sheet {
@@ -461,7 +472,8 @@ fn lay_out(design: Design, text: &str) -> (Design, Option<String>, String) {
         [Block::Text(spans)]
             if !["- ", "* ", "+ ", "|", "#", ">"]
                 .iter()
-                .any(|m| first.starts_with(m)) =>
+                .any(|m| first.starts_with(m))
+                && !spans.iter().any(|span| span.style.code) =>
         {
             spans
                 .iter()
@@ -600,6 +612,35 @@ mod tests {
             lay_out(Design::Quote, "x"),
             (Design::Quote, None, "x".into())
         );
+        // Inline code on the first line must keep its code formatting.
+        let inline_cmd = "Run `git status`\nChecks modified files.";
+        assert_eq!(
+            lay_out(Design::Headline, inline_cmd),
+            (Design::Standard, None, inline_cmd.into())
+        );
+    }
+
+    #[test]
+    fn compact_width_widens_for_code_and_long_replies() {
+        let compact = Presentation {
+            width: Width::Compact,
+            ..Presentation::default()
+        };
+        let with_code = bubble(
+            "Run:\n\n```sh\nfind ~/Programming -name \"*.rs\" -newer Cargo.toml\n```",
+            Format::Markdown,
+            &compact,
+            Shown::default(),
+        );
+        assert_eq!(with_code.width, Width::Wide);
+
+        let long_prose = bubble(
+            "Line one explains the first step.\nLine two explains the second step.",
+            Format::Markdown,
+            &compact,
+            Shown::default(),
+        );
+        assert_eq!(long_prose.width, Width::Regular);
     }
 
     #[test]
@@ -652,6 +693,7 @@ mod tests {
             risk: Risk::External,
             needs_approval: true,
             reads_untrusted: true,
+            finishes_silently: false,
         };
         c.handle(Input::Session(
             id,
@@ -683,6 +725,7 @@ mod tests {
             risk: Risk::External,
             needs_approval: false,
             reads_untrusted: true,
+            finishes_silently: false,
         };
         c.handle(Input::Session(
             id,
@@ -705,6 +748,7 @@ mod tests {
             risk: Risk::Write,
             needs_approval: false,
             reads_untrusted: true,
+            finishes_silently: false,
         };
         c.handle(Input::Session(
             id,

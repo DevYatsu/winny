@@ -2,6 +2,7 @@
 //! `SFSpeechRecognizer`.
 
 use std::ptr::NonNull;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -35,6 +36,12 @@ const BUFFER_FRAMES: u32 = 2048;
 const TICK_SECONDS: f64 = 0.1;
 /// Output latency and room echo after the wake chime.
 const CHIME_TAIL: Duration = Duration::from_millis(120);
+/// If `AVAudioEngine` delivers no buffers after starting (for example, after
+/// CoreAudio reconfigures when background music pauses), restart it once.
+const NO_BUFFER_RETRY: Duration = Duration::from_millis(1200);
+/// If the audio worker does not start within this window (e.g. a CoreAudio HAL
+/// call wedged on teardown), replace the worker thread and retry once.
+const START_TIMEOUT_SECONDS: f64 = 2.5;
 
 const MIC_DENIED: &str = "Microphone access is off. Allow winny in System Settings, \
      Privacy & Security, Microphone.";
@@ -45,6 +52,8 @@ const SPEECH_DENIED: &str = "Speech recognition is off. Allow winny in System Se
 struct Active {
     timer: Retained<NSTimer>,
     endpointer: Endpointer,
+    started_at: Instant,
+    got_audio: Arc<AtomicBool>,
 }
 
 /// CoreAudio / Speech objects that live exclusively on the serial audio worker
@@ -61,11 +70,11 @@ impl RunningAudio {
         // synchronize against a live real-time render thread.
         // SAFETY: bus 0 is the bus the tap was installed on.
         unsafe {
+            self.request.endAudio();
+            self.task.cancel();
             self.engine.stop();
             self.engine.inputNode().removeTapOnBus(0);
             self.engine.reset();
-            self.request.endAudio();
-            self.task.cancel();
         }
         // `self` (including `AVAudioEngine`) drops here on the audio worker thread.
     }
@@ -76,53 +85,76 @@ enum AudioCommand {
         session: SessionId,
         language: Option<String>,
         open_at: Arc<OnceLock<Instant>>,
+        got_audio: Arc<AtomicBool>,
     },
     Stop,
 }
 
-fn audio_worker() -> &'static Mutex<Sender<AudioCommand>> {
-    static WORKER: OnceLock<Mutex<Sender<AudioCommand>>> = OnceLock::new();
-    WORKER.get_or_init(|| {
-        let (sender, receiver) = mpsc::channel();
-        std::thread::Builder::new()
-            .name("winny-audio".into())
-            .spawn(move || {
-                let mut current: Option<RunningAudio> = None;
-                for command in receiver {
-                    autoreleasepool(|_| match command {
-                        AudioCommand::Start {
+fn spawn_audio_worker() -> Sender<AudioCommand> {
+    let (sender, receiver) = mpsc::channel();
+    std::thread::Builder::new()
+        .name("winny-audio".into())
+        .spawn(move || {
+            let mut current: Option<RunningAudio> = None;
+            for command in receiver {
+                autoreleasepool(|_| match command {
+                    AudioCommand::Start {
+                        session,
+                        language,
+                        open_at,
+                        got_audio,
+                    } => {
+                        if let Some(old) = current.take() {
+                            old.stop();
+                        }
+                        match RunningAudio::start(
                             session,
-                            language,
-                            open_at,
-                        } => {
-                            if let Some(old) = current.take() {
-                                old.stop();
+                            language.as_deref(),
+                            open_at.clone(),
+                            got_audio.clone(),
+                        ) {
+                            Ok(running) => {
+                                current = Some(running);
+                                app::on_main(move |app| {
+                                    app.listener.started(session, open_at, got_audio)
+                                });
                             }
-                            match RunningAudio::start(session, language.as_deref(), open_at.clone())
-                            {
-                                Ok(running) => {
-                                    current = Some(running);
-                                    app::on_main(move |app| app.listener.started(session, open_at));
-                                }
-                                Err(message) => fail(session, message),
-                            }
+                            Err(message) => fail(session, message),
                         }
-                        AudioCommand::Stop => {
-                            if let Some(old) = current.take() {
-                                old.stop();
-                            }
+                    }
+                    AudioCommand::Stop => {
+                        if let Some(old) = current.take() {
+                            old.stop();
                         }
-                    });
-                }
-            })
-            .expect("failed to spawn winny-audio thread");
-        Mutex::new(sender)
-    })
+                    }
+                });
+            }
+        })
+        .expect("failed to spawn winny-audio thread");
+    sender
+}
+
+fn audio_worker() -> &'static Mutex<Option<Sender<AudioCommand>>> {
+    static WORKER: OnceLock<Mutex<Option<Sender<AudioCommand>>>> = OnceLock::new();
+    WORKER.get_or_init(|| Mutex::new(Some(spawn_audio_worker())))
+}
+
+/// Replaces a wedged audio worker with a fresh thread so a CoreAudio HAL hang
+/// cannot permanently disable the microphone until app restart.
+fn reset_audio_worker() {
+    if let Ok(mut slot) = audio_worker().lock() {
+        *slot = Some(spawn_audio_worker());
+    }
 }
 
 fn send_audio(command: AudioCommand) {
-    if let Ok(sender) = audio_worker().lock() {
-        let _ = sender.send(command);
+    if let Ok(mut slot) = audio_worker().lock() {
+        let sender = slot.get_or_insert_with(spawn_audio_worker);
+        if let Err(mpsc::SendError(cmd)) = sender.send(command) {
+            let fresh = spawn_audio_worker();
+            let _ = fresh.send(cmd);
+            *slot = Some(fresh);
+        }
     }
 }
 
@@ -131,6 +163,11 @@ pub struct Listener {
     /// The session that wants audio. Late callbacks for others are dropped.
     wanted: Option<SessionId>,
     active: Option<Active>,
+    /// Fires if the audio worker fails to start within `START_TIMEOUT_SECONDS`.
+    start_timer: Option<Retained<NSTimer>>,
+    /// Bounds automatic recovery to one retry per session.
+    start_retried: bool,
+    audio_retried: bool,
     /// BCP 47 language tag. `None` follows the system language.
     pub language: Option<String>,
 }
@@ -156,22 +193,70 @@ impl Listener {
             return;
         }
         let open_at = Arc::new(OnceLock::new());
+        let got_audio = Arc::new(AtomicBool::new(false));
+        let watchdog = RcBlock::new(move |_| {
+            app::on_main(move |app| app.listener.start_timed_out(session));
+        });
+        // SAFETY: `scheduledTimerWithTimeInterval_repeats_block` runs on the main run loop.
+        let timer = unsafe {
+            NSTimer::scheduledTimerWithTimeInterval_repeats_block(
+                START_TIMEOUT_SECONDS,
+                false,
+                &watchdog,
+            )
+        };
+        if let Some(old) = self.start_timer.replace(timer) {
+            old.invalidate();
+        }
         send_audio(AudioCommand::Start {
             session,
             language: self.language.clone(),
             open_at,
+            got_audio,
         });
     }
 
-    fn started(&mut self, session: SessionId, open_at: Arc<OnceLock<Instant>>) {
+    fn start_timed_out(&mut self, session: SessionId) {
+        self.start_timer = None;
+        if self.wanted != Some(session) || self.active.is_some() {
+            return;
+        }
+        if !self.start_retried {
+            self.start_retried = true;
+            log!("microphone start timed out; resetting audio worker and retrying");
+            reset_audio_worker();
+            self.begin(session);
+        } else {
+            log!("microphone start timed out after retry");
+            fail(
+                session,
+                "The microphone did not respond. Try again.".into(),
+            );
+        }
+    }
+
+    fn started(
+        &mut self,
+        session: SessionId,
+        open_at: Arc<OnceLock<Instant>>,
+        got_audio: Arc<AtomicBool>,
+    ) {
+        if let Some(timer) = self.start_timer.take() {
+            timer.invalidate();
+        }
         if self.wanted != Some(session) {
             // The session ended while `AVAudioEngine` was starting on the worker.
             send_audio(AudioCommand::Stop);
             return;
         }
-        // The chime marks the moment the microphone is really open.
-        sound::play(Chime::Wake);
-        let _ = open_at.set(Instant::now() + chime::duration(Chime::Wake) + CHIME_TAIL);
+        if self.audio_retried {
+            // Silent recovery restart: open the gate immediately without replaying the chime.
+            let _ = open_at.set(Instant::now());
+        } else {
+            // The chime marks the moment the microphone is really open.
+            sound::play(Chime::Wake);
+            let _ = open_at.set(Instant::now() + chime::duration(Chime::Wake) + CHIME_TAIL);
+        }
 
         let tick = RcBlock::new(move |_| {
             app::on_main(move |app| app.listener.tick(session));
@@ -180,9 +265,12 @@ impl Listener {
         let timer = unsafe {
             NSTimer::scheduledTimerWithTimeInterval_repeats_block(TICK_SECONDS, true, &tick)
         };
+        let now = Instant::now();
         if let Some(old) = self.active.replace(Active {
             timer,
-            endpointer: Endpointer::new(Instant::now()),
+            endpointer: Endpointer::new(now),
+            started_at: now,
+            got_audio,
         }) {
             old.timer.invalidate();
         }
@@ -216,6 +304,20 @@ impl Listener {
         if self.wanted != Some(session) {
             return;
         }
+        let should_restart = self.active.as_ref().is_some_and(|active| {
+            !self.audio_retried
+                && !active.got_audio.load(Ordering::Relaxed)
+                && active.started_at.elapsed() >= NO_BUFFER_RETRY
+        });
+        if should_restart {
+            self.audio_retried = true;
+            if let Some(old) = self.active.take() {
+                old.timer.invalidate();
+            }
+            log!("no audio buffers received; restarting microphone");
+            self.begin(session);
+            return;
+        }
         let Some(active) = &mut self.active else {
             return;
         };
@@ -241,6 +343,11 @@ impl Listener {
     /// Stops the engine on the audio worker, which turns the microphone indicator off.
     pub fn stop(&mut self) {
         self.wanted = None;
+        self.start_retried = false;
+        self.audio_retried = false;
+        if let Some(timer) = self.start_timer.take() {
+            timer.invalidate();
+        }
         if let Some(active) = self.active.take() {
             active.timer.invalidate();
         }
@@ -381,6 +488,7 @@ impl RunningAudio {
         session: SessionId,
         language: Option<&str>,
         open_at: Arc<OnceLock<Instant>>,
+        got_audio: Arc<AtomicBool>,
     ) -> Result<Self, String> {
         let recognizer = on_device_recognizer(language)?;
         // SAFETY: fresh objects, configured on the dedicated serial audio thread.
@@ -410,6 +518,7 @@ impl RunningAudio {
             let sink = request.clone();
             let tap = RcBlock::new(
                 move |buffer: NonNull<AVAudioPCMBuffer>, _: NonNull<AVAudioTime>| {
+                    got_audio.store(true, Ordering::Relaxed);
                     if gate.get().is_none_or(|at| Instant::now() < *at) {
                         return;
                     }
@@ -422,10 +531,12 @@ impl RunningAudio {
                     });
                 },
             );
+            // Passing `None` uses the input node's live native format rather than
+            // a cached format that can be stale right after switching off a headset.
             input.installTapOnBus_bufferSize_format_block(
                 0,
                 BUFFER_FRAMES,
-                Some(&format),
+                None,
                 RcBlock::as_ptr(&tap),
             );
 

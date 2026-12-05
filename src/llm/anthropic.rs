@@ -336,7 +336,10 @@ fn parse(text: &str) -> Result<ModelTurn, String> {
 fn parse_usage(value: &Value) -> Option<Usage> {
     let usage = value.get("usage")?.as_object()?;
     Some(Usage {
-        input_tokens: usage.get("input_tokens").and_then(Value::as_u64).unwrap_or(0),
+        input_tokens: usage
+            .get("input_tokens")
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
         output_tokens: usage
             .get("output_tokens")
             .and_then(Value::as_u64)

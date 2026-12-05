@@ -246,10 +246,8 @@ fn build(mtm: MainThreadMarker, stats: &Stats, runtime: &RuntimeSnapshot) -> Con
     // SAFETY: reading immutable AppKit font weight constants.
     let semibold = unsafe { objc2_app_kit::NSFontWeightSemibold };
     let regular = unsafe { objc2_app_kit::NSFontWeightRegular };
-    let value_font = NSFont::monospacedDigitSystemFontOfSize_weight(
-        NSFont::systemFontSize(),
-        regular,
-    );
+    let value_font =
+        NSFont::monospacedDigitSystemFontOfSize_weight(NSFont::systemFontSize(), regular);
     let label_width = 165.0;
     let value_width = inner - 2.0 * ROW_INSET - label_width - 12.0;
 
@@ -314,7 +312,9 @@ fn build(mtm: MainThreadMarker, stats: &Stats, runtime: &RuntimeSnapshot) -> Con
     }
 
     let status = NSTextField::labelWithString(ns_string!(""), mtm);
-    status.setFont(Some(&NSFont::systemFontOfSize(NSFont::smallSystemFontSize())));
+    status.setFont(Some(&NSFont::systemFontOfSize(
+        NSFont::smallSystemFontSize(),
+    )));
     status.setTextColor(Some(&NSColor::secondaryLabelColor()));
     placed.push((
         Retained::into_super(Retained::into_super(status.clone())),
@@ -331,12 +331,7 @@ fn build(mtm: MainThreadMarker, stats: &Stats, runtime: &RuntimeSnapshot) -> Con
         rect(0.0, 0.0, 82.0, BUTTON_HEIGHT),
         reset_stats,
     );
-    let refresh_btn = button(
-        mtm,
-        "Refresh",
-        rect(0.0, 0.0, 82.0, BUTTON_HEIGHT),
-        open,
-    );
+    let refresh_btn = button(mtm, "Refresh", rect(0.0, 0.0, 82.0, BUTTON_HEIGHT), open);
     let copy_btn = button(
         mtm,
         "Copy",
@@ -351,7 +346,11 @@ fn build(mtm: MainThreadMarker, stats: &Stats, runtime: &RuntimeSnapshot) -> Con
     // only close button, so let's keep Return on Done.
     for (view, x, w) in [
         (&reset_btn.view, MARGIN, 82.0),
-        (&refresh_btn.view, WIDTH - MARGIN - 82.0 - 10.0 - 72.0 - 10.0 - 82.0, 82.0),
+        (
+            &refresh_btn.view,
+            WIDTH - MARGIN - 82.0 - 10.0 - 72.0 - 10.0 - 82.0,
+            82.0,
+        ),
         (&copy_btn.view, WIDTH - MARGIN - 82.0 - 10.0 - 72.0, 72.0),
         (&done_btn.view, WIDTH - MARGIN - 82.0, 82.0),
     ] {

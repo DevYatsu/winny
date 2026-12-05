@@ -228,10 +228,7 @@ impl Listener {
             self.begin(session);
         } else {
             log!("microphone start timed out after retry");
-            fail(
-                session,
-                "The microphone did not respond. Try again.".into(),
-            );
+            fail(session, "The microphone did not respond. Try again.".into());
         }
     }
 
@@ -329,7 +326,13 @@ impl Listener {
         app::post(Input::Session(session, event));
     }
 
-    fn recognizer_failed(&mut self, session: SessionId, domain: String, code: isize, message: String) {
+    fn recognizer_failed(
+        &mut self,
+        session: SessionId,
+        domain: String,
+        code: isize,
+        message: String,
+    ) {
         // Cancelling a task also reports an error; `wanted` filters that out.
         if self.wanted != Some(session) {
             return;
@@ -612,7 +615,11 @@ mod tests {
 
     #[test]
     fn no_speech_error_is_recognized_by_code_or_message() {
-        assert!(is_no_speech_error("kAFAssistantErrorDomain", 1110, "Aucune parole détectée"));
+        assert!(is_no_speech_error(
+            "kAFAssistantErrorDomain",
+            1110,
+            "Aucune parole détectée"
+        ));
         assert!(is_no_speech_error("other", 0, "No speech detected"));
         assert!(!is_no_speech_error("kAFAssistantErrorDomain", 203, "Retry"));
     }

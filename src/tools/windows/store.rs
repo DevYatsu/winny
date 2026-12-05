@@ -137,12 +137,16 @@ impl WindowStore {
         let contents = folder.join(BUNDLE_DIR).join("Contents");
         let macos = contents.join("MacOS");
         fs::create_dir_all(&macos).map_err(|e| e.to_string())?;
-        write(&contents.join("Info.plist"), &windows::info_plist(id, title))?;
+        write(
+            &contents.join("Info.plist"),
+            &windows::info_plist(id, title),
+        )?;
         let link = macos.join(BUNDLE_EXEC);
         let needs_link = fs::read_link(&link).ok().as_deref() != Some(executable);
         if needs_link {
             let _ = fs::remove_file(&link);
-            symlink(executable, &link).map_err(|e| format!("cannot link {}: {e}", link.display()))?;
+            symlink(executable, &link)
+                .map_err(|e| format!("cannot link {}: {e}", link.display()))?;
         }
         Ok(link)
     }
@@ -350,14 +354,8 @@ mod tests {
         let exe = std::env::current_exe().unwrap();
         let link = store.ensure_bundle("timer", "Focus Timer", &exe).unwrap();
         assert_eq!(fs::read_link(&link).unwrap(), exe);
-        let plist = fs::read_to_string(
-            link.parent()
-                .unwrap()
-                .parent()
-                .unwrap()
-                .join("Info.plist"),
-        )
-        .unwrap();
+        let plist = fs::read_to_string(link.parent().unwrap().parent().unwrap().join("Info.plist"))
+            .unwrap();
         assert!(plist.contains("<string>Focus Timer</string>"));
         assert!(plist.contains("<string>com.winny.window.timer</string>"));
 

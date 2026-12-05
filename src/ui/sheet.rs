@@ -154,10 +154,8 @@ pub fn view(
         };
         label(mtm, text, style, width)
     });
-    let (warning_text, extra_context) = sheet
-        .context
-        .as_deref()
-        .map_or((None, None), split_context);
+    let (warning_text, extra_context) =
+        sheet.context.as_deref().map_or((None, None), split_context);
     let warning = warning_text.map(|text| {
         let field = label(mtm, text, Style::Warning, width);
         Retained::into_super(Retained::into_super(field))
@@ -455,8 +453,16 @@ fn split_context(text: &str) -> (Option<&str>, Option<&str>) {
 /// Exact command/input inside a rounded monospace box, with an LTR override on
 /// every line so bidirectional text cannot reorder what will run.
 fn exact_box(mtm: MainThreadMarker, body: &str, width: f64) -> Retained<NSView> {
-    let ordered: Vec<String> = body.split('\n').map(|line| format!("\u{202D}{line}")).collect();
-    let inner = label(mtm, &ordered.join("\n"), Style::Fixed, width - 2.0 * CODE_PADDING);
+    let ordered: Vec<String> = body
+        .split('\n')
+        .map(|line| format!("\u{202D}{line}"))
+        .collect();
+    let inner = label(
+        mtm,
+        &ordered.join("\n"),
+        Style::Fixed,
+        width - 2.0 * CODE_PADDING,
+    );
     inner.setFrameOrigin(NSPoint::new(CODE_PADDING, CODE_PADDING));
     let height = inner.frame().size.height + 2.0 * CODE_PADDING;
 
@@ -633,7 +639,9 @@ mod tests {
         assert_eq!(
             split_context(both),
             (
-                Some("Untrusted content was read in this session — review carefully before accepting."),
+                Some(
+                    "Untrusted content was read in this session — review carefully before accepting."
+                ),
                 Some("Result of “Run command”:\nok"),
             )
         );

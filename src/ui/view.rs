@@ -296,9 +296,7 @@ fn card(controller: &SessionController, step: &Step, accept_state: AcceptState) 
         (false, prev) => prev,
     };
     let body = reveal(&request.input);
-    let width = if context.is_some()
-        || body.lines().any(|line| line.chars().count() > ROOMY_LINE)
-    {
+    let width = if context.is_some() || body.lines().any(|line| line.chars().count() > ROOMY_LINE) {
         Width::Wide
     } else {
         Width::Regular

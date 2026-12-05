@@ -199,10 +199,7 @@ fn is_safe_stage(tokens: &[String]) -> bool {
 fn is_safe_rg(args: &[String]) -> bool {
     // `--pre` executes an arbitrary preprocessor command for every matched file.
     !args.iter().any(|a| {
-        a == "--pre"
-            || a.starts_with("--pre=")
-            || a == "--pre-glob"
-            || a.starts_with("--pre-glob=")
+        a == "--pre" || a.starts_with("--pre=") || a == "--pre-glob" || a.starts_with("--pre-glob=")
     })
 }
 

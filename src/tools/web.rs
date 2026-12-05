@@ -142,7 +142,8 @@ fn is_hidden_opening_tag(tag_lower: &str) -> bool {
             let after = &compact[pos + prop.len()..];
             let next = after.chars().next();
             if next.is_none_or(|c| matches!(c, ';' | '"' | '\'' | '}'))
-                || (prop == "font-size:0" && next.is_some_and(|c| c.is_ascii_alphabetic() || c == '%'))
+                || (prop == "font-size:0"
+                    && next.is_some_and(|c| c.is_ascii_alphabetic() || c == '%'))
             {
                 return true;
             }

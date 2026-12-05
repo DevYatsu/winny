@@ -347,7 +347,10 @@ impl Stats {
         if let Some(ts) = self.started_at_unix {
             out.push_str(&format!("Tracking since: {}\n", format_date(ts)));
         }
-        out.push_str(&format!("Uptime: {}\n", format_duration(runtime.uptime_secs)));
+        out.push_str(&format!(
+            "Uptime: {}\n",
+            format_duration(runtime.uptime_secs)
+        ));
         out.push_str(&format!(
             "Sessions: {} ({} voice, {} typed)\n",
             format_number(self.total_sessions()),

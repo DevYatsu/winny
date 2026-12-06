@@ -65,12 +65,8 @@ jobs:
           CODESIGN_IDENTITY: ${{ secrets.CODESIGN_IDENTITY }}
         run: |
           name="winny-$GITHUB_REF_NAME-macos-arm64.dmg"
-          staging="$RUNNER_TEMP/dmg"
-          mkdir -p "$staging"
-          ditto target/winny.app "$staging/winny.app"
-          # Lets users install by dragging the app onto the Applications alias.
-          ln -s /Applications "$staging/Applications"
-          hdiutil create -volname winny -srcfolder "$staging" -fs HFS+ -format UDZO -ov "$name"
+          pipx install dmgbuild==2.0.0
+          ./scripts/dmg.sh "$name"
           if [ "$HAS_CERTIFICATE" = "true" ]; then
             codesign --sign "$CODESIGN_IDENTITY" --timestamp "$name"
           fi
